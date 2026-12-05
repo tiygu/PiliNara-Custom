@@ -677,7 +677,7 @@ void PipController::RefreshForegroundCache() {
 bool PipController::MatchesForegroundFilter(
     const std::wstring& process_name,
     const std::wstring& filter) const {
-  if (filter.empty()) {
+  if (filter.empty() || filter == L"*") {
     return true;
   }
 
@@ -888,7 +888,14 @@ void PipController::PostHookMessage(UINT message,
   }
   const DWORD thread_id = hook_thread_id_.load();
   if (thread_id != 0) {
-    PostThreadMessageW(thread_id, message, wparam, lparam);
+    // WM_APP messages posted with PostThreadMessage are not dispatched to the
+    // message-only window. If the window does not exist yet, force a real
+    // WM_QUIT so the hook thread can still terminate.
+    if (message == kMsgForceExit) {
+      PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+    } else {
+      PostThreadMessageW(thread_id, message, wparam, lparam);
+    }
   }
 }
 

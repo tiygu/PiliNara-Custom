@@ -125,12 +125,12 @@ class PipController {
   static std::wstring Trim(std::wstring value);
 
   std::shared_ptr<const HotkeyConfig> LoadHotkeyConfig() const {
-    return std::atomic_load_explicit(&hotkey_config_,
-                                     std::memory_order_acquire);
+    std::lock_guard<std::mutex> lock(config_mutex_);
+    return hotkey_config_;
   }
   void StoreHotkeyConfig(std::shared_ptr<const HotkeyConfig> config) {
-    std::atomic_store_explicit(&hotkey_config_, std::move(config),
-                               std::memory_order_release);
+    std::lock_guard<std::mutex> lock(config_mutex_);
+    hotkey_config_ = std::move(config);
   }
 
   void PostHookMessage(UINT message, WPARAM wparam, LPARAM lparam);
@@ -156,6 +156,8 @@ class PipController {
   std::atomic<bool> self_foreground_{false};
   std::atomic<bool> foreground_matches_{true};
   std::atomic<HWND> cached_foreground_{nullptr};
+
+  mutable std::mutex config_mutex_;
   std::shared_ptr<const HotkeyConfig> hotkey_config_;
 
   mutable std::mutex status_mutex_;
