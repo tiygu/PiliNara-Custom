@@ -1833,11 +1833,12 @@ class VideoDetailController extends GetxController
   @override
   void onClose() {
     plPlayerController.onNeedsPlayerInit = null;
-    plPlayerController.onNeedRefreshSource = null;
     if (isEnteringPip) {
-      // 正在进入小窗，保留资源
+      // 正在进入小窗，保留资源；onNeedRefreshSource 也要保留，
+      // 否则画中画里长时间暂停后无法重新取流。
       return;
     }
+    plPlayerController.onNeedRefreshSource = null;
     // 页面 pop 后 GetX 才延迟触发 onClose，此时播放器单例可能已被下层视频页
     // 重新接管（didPopNext -> playerInit 恢复播放）；仅当单例仍持有本页内容时
     // 才暂停，否则会与下层页面的恢复播放竞速
