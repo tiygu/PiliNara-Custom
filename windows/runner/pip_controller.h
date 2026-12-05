@@ -1,0 +1,187 @@
+#ifndef RUNNER_PIP_CONTROLLER_H_
+#define RUNNER_PIP_CONTROLLER_H_
+
+#include <flutter/binary_messenger.h>
+#include <flutter/encodable_value.h>
+#include <flutter/method_channel.h>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_set>
+
+#include <windows.h>
+
+// In-process replacement for the external PiliNaraPiPController.exe.
+//
+// Phase 1 scope:
+//   - MethodChannel "pilinara/pip_controller"
+//   - master switch / hook install + uninstall
+//   - dedicated low-level keyboard hook thread
+//   - foreground cache + PiP/window visibility gating
+//   - hotkey matching and debug event delivery to Dart
+//
+// Playback actions, long-press speed, mouse pass-through and the full settings
+// UI are implemented in later phases.
+class PipController {
+ public:
+  PipController(HWND main_window, flutter::BinaryMessenger* messenger);
+  ~PipController();
+
+  PipController(const PipController&) = delete;
+  PipController& operator=(const PipController&) = delete;
+
+  // Handles custom WM_APP_* messages. Returns true when |message| was consumed.
+  bool OnWindowMessage(HWND window,
+                       UINT message,
+                       WPARAM wparam,
+                       LPARAM lparam,
+                       LRESULT* result);
+
+  // Stops the hook thread and releases OS resources. Safe to call twice.
+  void Dispose();
+
+ private:
+  enum Action : int {
+    kToggle = 0,
+    kPause,
+    kPlay,
+    kBack,
+    kForward,
+    kMinimize,
+    kUnlock,
+    kActionCount,
+  };
+
+  struct HotkeyBinding {
+    UINT mods = 0;
+    UINT vk = 0;
+  };
+
+  struct HotkeyConfig {
+    std::array<HotkeyBinding, 7> bindings{};
+    std::wstring foreground_filter;
+  };
+
+  // Messages posted by the hook thread to the platform thread.
+  static constexpr UINT kMsgHookExited = WM_APP + 0x510;
+  static constexpr UINT kMsgHotkey = WM_APP + 0x511;
+  static constexpr UINT kMsgStatusChanged = WM_APP + 0x512;
+
+  // Messages sent to the hook thread message window.
+  static constexpr UINT kMsgSetEnabled = WM_APP + 0x520;
+  static constexpr UINT kMsgSetCapture = WM_APP + 0x521;
+  static constexpr UINT kMsgRecomputeFilter = WM_APP + 0x522;
+  static constexpr UINT kMsgForceExit = WM_APP + 0x523;
+
+  static constexpr UINT_PTR kRetireTimerId = 0x5043;
+  static constexpr UINT kRetireTimeoutMs = 1500;
+
+  static LRESULT CALLBACK HookProc(int code, WPARAM wparam, LPARAM lparam);
+  static LRESULT CALLBACK HookWindowProc(HWND window,
+                                         UINT message,
+                                         WPARAM wparam,
+                                         LPARAM lparam);
+  static void CALLBACK WinEventProc(HWINEVENTHOOK hook,
+                                    DWORD event,
+                                    HWND hwnd,
+                                    LONG id_object,
+                                    LONG id_child,
+                                    DWORD event_thread,
+                                    DWORD event_time);
+
+  LRESULT HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam);
+
+  void HandleMethodCall(
+      const flutter::MethodCall<flutter::EncodableValue>& call,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result);
+
+  bool SetEnabled(bool enabled);
+  bool StartHookThread();
+  void StopHookThread(bool force);
+  void HookThreadMain(uint64_t generation,
+                      std::shared_ptr<std::promise<bool>> ready);
+  void OnHookExited(uint64_t generation);
+  void DispatchHotkey(int action);
+
+  void SetPipMode(bool value);
+  void SetWindowVisible(bool value);
+  void SetCaptureMode(bool value);
+  void Configure(const flutter::EncodableMap& config);
+
+  void RefreshForegroundCache();
+  bool MatchesForegroundFilter(const std::wstring& process_name,
+                               const std::wstring& filter) const;
+  static UINT CurrentModifiers();
+  static bool IsModifierKey(UINT vk);
+  static std::wstring GetProcessBaseName(DWORD pid);
+  static std::wstring ToLower(std::wstring value);
+  static std::wstring Trim(std::wstring value);
+
+  std::shared_ptr<const HotkeyConfig> LoadHotkeyConfig() const {
+    return std::atomic_load_explicit(&hotkey_config_,
+                                     std::memory_order_acquire);
+  }
+  void StoreHotkeyConfig(std::shared_ptr<const HotkeyConfig> config) {
+    std::atomic_store_explicit(&hotkey_config_, std::move(config),
+                               std::memory_order_release);
+  }
+
+  void PostHookMessage(UINT message, WPARAM wparam, LPARAM lparam);
+  flutter::EncodableMap GetStatus() const;
+  void NotifyStatus();
+  void SetError(const std::wstring& error);
+  void AcquireSingletonMutex();
+  void ReleaseSingletonMutex();
+  bool IsHookThreadAlive() const { return hook_running_.load(); }
+
+  HWND main_window_ = nullptr;
+  DWORD main_pid_ = 0;
+
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> channel_;
+  std::atomic<bool> status_subscribed_{false};
+  std::atomic<bool> disposed_{false};
+
+  // Published to the hook thread; read on every key event.
+  std::atomic<bool> enabled_{false};
+  std::atomic<bool> pip_mode_{false};
+  std::atomic<bool> window_visible_{true};
+  std::atomic<bool> capture_mode_{false};
+  std::atomic<bool> self_foreground_{false};
+  std::atomic<bool> foreground_matches_{true};
+  std::atomic<HWND> cached_foreground_{nullptr};
+  std::shared_ptr<const HotkeyConfig> hotkey_config_;
+
+  mutable std::mutex status_mutex_;
+  std::wstring foreground_process_;
+  std::wstring last_external_foreground_;
+  std::wstring last_error_;
+
+  // Hook thread state.
+  std::thread hook_thread_;
+  std::atomic<bool> hook_running_{false};
+  std::atomic<bool> hook_installed_{false};
+  std::atomic<HWND> hook_window_{nullptr};
+  std::atomic<DWORD> hook_thread_id_{0};
+  uint64_t hook_generation_ = 0;
+  std::atomic<uint64_t> generation_counter_{0};
+
+  // Singleton mutex shared with the legacy external controller.
+  HANDLE singleton_mutex_ = nullptr;
+
+  // Hook-thread-only state (never read from the platform thread).
+  std::unordered_set<UINT> suppressed_vks_;
+  std::unordered_set<UINT> active_vks_;
+  bool retiring_ = false;
+  HHOOK keyboard_hook_ = nullptr;
+  HWINEVENTHOOK win_event_hook_ = nullptr;
+  HINSTANCE instance_ = nullptr;
+};
+
+#endif  // RUNNER_PIP_CONTROLLER_H_

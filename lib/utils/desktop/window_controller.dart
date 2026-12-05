@@ -2,6 +2,7 @@ import 'dart:async' show Timer;
 import 'dart:io' show Platform;
 
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/services/pip_controller/pip_controller_service.dart';
 import 'package:PiliPlus/utils/desktop/tray_controller.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
@@ -140,6 +141,7 @@ class WindowController {
   }
 
   Future<void> onClose() async {
+    await PipControllerService.instance.dispose();
     await GStorage.compact();
     await GStorage.close();
     TrayController.instance.dispose();
@@ -155,6 +157,7 @@ class WindowController {
 
   void _hide() {
     _pauseIfNeeded();
+    PipControllerService.instance.setWindowVisible(false);
     // https://github.com/leanflutter/window_manager/issues/571
     _setOpacityOnWindows(0.0);
     _window?.hide();
@@ -168,6 +171,7 @@ class WindowController {
     _window
       ?..show()
       ..focus();
+    PipControllerService.instance.setWindowVisible(true);
     _playIfNeeded();
   }
 

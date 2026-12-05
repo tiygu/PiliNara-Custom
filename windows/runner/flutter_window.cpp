@@ -28,6 +28,9 @@ bool FlutterWindow::OnCreate() {
 
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
+  pip_controller_ = std::make_unique<PipController>(
+      GetHandle(), flutter_controller_->engine()->messenger());
+
   // flutter_controller_->engine()->SetNextFrameCallback([&]() {
   //   this->Show();
   // });
@@ -41,6 +44,11 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (pip_controller_) {
+    pip_controller_->Dispose();
+    pip_controller_.reset();
+  }
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -59,6 +67,14 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                                                       lparam);
     if (result) {
       return *result;
+    }
+  }
+
+  if (pip_controller_) {
+    LRESULT pip_result = 0;
+    if (pip_controller_->OnWindowMessage(hwnd, message, wparam, lparam,
+                                         &pip_result)) {
+      return pip_result;
     }
   }
 

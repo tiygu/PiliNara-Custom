@@ -1563,6 +1563,9 @@ abstract final class Pref {
   static bool get minimizeOnExit =>
       _setting.get(SettingBoxKey.minimizeOnExit, defaultValue: true);
 
+  static bool get pipControllerEnabled =>
+      _setting.get(SettingBoxKey.pipControllerEnabled, defaultValue: false);
+
   static Size get windowSize {
     final List<double>? size = (_setting.get(SettingBoxKey.windowSize) as List?)
         ?.fromCast<double>();

@@ -14,6 +14,7 @@ import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/pages/common/slide/common_slide_page.dart';
 import 'package:PiliPlus/pages/home/controller.dart';
 import 'package:PiliPlus/pages/setting/models/model.dart';
+import 'package:PiliPlus/pages/setting/pages/pip_controller_setting.dart';
 import 'package:PiliPlus/pages/setting/widgets/slider_dialog.dart';
 import 'package:PiliPlus/services/download/download_service.dart';
 import 'package:PiliPlus/utils/accounts.dart';
@@ -46,6 +47,15 @@ List<SettingsModel> get extraSettings => [
       defaultVal: true,
       onChanged: (value) => WindowController.instance.minimizeOnExit = value,
     ),
+    if (Platform.isWindows)
+      NormalModel(
+        title: '画中画控制器',
+        subtitle: '全局快捷键控制画中画（实验性）',
+        leading: const Icon(Icons.picture_in_picture_alt),
+        onTap: (context, setState) {
+          Get.to(() => const PipControllerSettingPage());
+        },
+      ),
     NormalModel(
       title: '缓存路径',
       getSubtitle: () => downloadPath,
