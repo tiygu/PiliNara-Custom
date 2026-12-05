@@ -1088,14 +1088,20 @@ void PipController::UpdatePassthrough() {
                     window_visible_.load() && !capture_mode_.load() &&
                     mouse_passthrough_.load() && !self_foreground_.load() &&
                     !suspended;
+  const LONG_PTR owned =
+      reinterpret_cast<LONG_PTR>(GetPropW(window, kPassthroughProp));
   if (IsIconic(window)) {
-    // Styles on a minimized window are irrelevant, and FRAMECHANGED here
-    // could disturb the restore path. Recompute when it is restored.
+    // Do not run FRAMECHANGED on a minimized window (it can disturb the
+    // restore path), but still drop our bits when pass-through must be off
+    // so disabling the controller never leaves a transparent window behind.
+    if (!want && owned != 0) {
+      const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+      SetWindowLongPtrW(window, GWL_EXSTYLE, ex & ~owned);
+      RemovePropW(window, kPassthroughProp);
+    }
     passthrough_active_.store(want);
     return;
   }
-  const LONG_PTR owned =
-      reinterpret_cast<LONG_PTR>(GetPropW(window, kPassthroughProp));
 
   if (want) {
     const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
