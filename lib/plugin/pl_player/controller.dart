@@ -1687,6 +1687,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         final future = refreshPlayer();
         if (future != null) {
           await future;
+          // 刷新失败时仍尝试恢复旧流，避免用户点了播放却完全没有反应。
+          if (!(_videoPlayerController?.state.playing ?? false)) {
+            await _rawPlay();
+          }
           return;
         }
       }
