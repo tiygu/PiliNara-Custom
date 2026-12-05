@@ -57,12 +57,41 @@
 - `lib/http/api.dart`：`latestApp` 指向 `tiygu/PiliNara-Custom` 的 Releases。
 - `lib/common/constants.dart`：`sourceCodeUrl` 指向本仓库，保留原始仓库 URL 作为来源说明。
 
+### 5. 内置画中画控制器（替代外部 PiliNaraPiPController.exe）
+
+**背景**：旧方案需要单独运行 `PiliNaraPiPController.exe`，并向 PiliNara 注入 `pipctl_core.dll`，通过 `WM_COPYDATA` 控制 mpv；存在第二个进程、DLL 注入、杀软误报和 stale handle 风险。
+
+**现状**：控制器已内置到 PiliNara 的 Windows runner 中，不再需要外部 exe 或 DLL：
+
+- `windows/runner/pip_controller.*`
+  - 独立低级键盘钩子线程（不阻塞 Flutter 平台线程）
+  - 前台/PiP/窗口可见性 gating
+  - 快捷键匹配、长按倍速计时、最小化/恢复、鼠标穿透/20 秒解锁、快捷键捕获
+  - 复用旧互斥量 `PiPControllerSingleton_v13` 让旧外部控制器让位
+- `lib/services/pip_controller/*`
+  - 设置存储（Hive）、状态订阅、快捷键/选项编辑、旧 `config.ini` 导入
+  - 播放器动作（播放/暂停/快退/快进/倍速）
+- 设置入口：设置 → 其它设置 → 画中画控制器（仅 Windows）。
+- 默认快捷键与旧版一致：`` ` `` 播放/暂停、`←/→` 快退/快进（长按 `→` 倍速）、`]` 最小化/恢复、`[` 解除穿透 20 秒。
+- 总开关默认关闭；首次启用会弹出全局键盘钩子说明。
+- 旧外部控制器在启用内置控制器时自动让位；之后可以删除旧的 `PiliNaraPiPController.exe`、`pipctl_core.dll` 和 `config.ini`。
+- 旧配置可通过设置页“从旧控制器导入 config.ini”迁移。
+
+**发布包**：便携 zip/安装包只包含 PiliNara 自身文件（`pilinara.exe`、Flutter 运行库、插件、`libmpv-2.dll` 等），不包含 `PiliNaraPiPController.exe`、`pipctl_core.dll`，也不执行任何 DLL 注入。`libmpv-2.dll` 是 PiliNara 播放器自身的依赖，不是控制器 DLL。
+
+**已知限制**：
+- 全局键盘钩子可能被安全软件提示；不需要时关闭总开关。
+- 非管理员 PiliNara 无法拦截管理员权限前台游戏的按键（Windows UIPI）。
+- `Win+L`、`Win+D` 等系统保留组合可能被系统优先处理。
+- 快捷键仅在桌面画中画模式且前台进程匹配时生效；PiliNara 自己在前台时放行。
+- 鼠标穿透开启时，画中画在游戏前台不可点击；按 `[` 临时恢复 20 秒，或关闭穿透。
+
 ## GitHub Actions
 
 工作流保留在上游的 `.github/workflows/` 中：
 
 1. 打开 Actions → **Build for Windows x64** → **Run workflow**。
-2. `tag` 留空只上传 artifact；填写 `2.2.0` 会创建 GitHub Release（本仓库没有旧 tag，可以直接用这个版本号）。
+2. `tag` 留空只上传 artifact；填写 `2.3.0` 会创建 GitHub Release（`2.2.0` 是旧 tag，`2.3.0` 是内置画中画控制器版本）。
 3. 构建完成后下载：
    - `Windows-file-x64-release`：便携 zip
    - `Windows-setup-x64-release`：安装包
@@ -72,7 +101,9 @@
 
 1. **长时间暂停恢复**：播放视频 → 暂停到 URL 接近/超过 `deadline`（或暂停 10 分钟以上模拟 CDN 断链）→ 恢复。预期：URL 未过期时直接继续；已过期或播放 15 秒无进度时自动重新取流并回到原进度。调试时可临时把 `PlPlayerController._stallThreshold` 改成 5 秒。
 2. **窗口恢复**：关闭窗口到托盘，或在全屏游戏前台时从托盘/快捷方式唤起。预期窗口不再“可见但透明”，托盘单击一次即可恢复。
-3. **更新提示**：安装本仓库的 `2.2.0` 构建后启动，预期不再提示更新到 2.2.0。手动“检查更新”应提示已是最新版本（或至少不再弹 2.2.0 更新框）。
+3. **更新提示**：安装本仓库的 `2.3.0` 构建后启动，预期不再提示更新到 2.3.0。手动“检查更新”应提示已是最新版本（或至少不再弹 2.3.0 更新框）。
+4. **内置画中画控制器**：设置 → 其它设置 → 画中画控制器 → 开启总开关（首次有确认框）。在画中画 + 游戏前台时验证播放/暂停、快退/快进、长按倍速、`]` 最小化/恢复、`[` 解除穿透 20 秒；在设置页验证快捷键捕获、Esc/Alt+Tab 取消、重复键清除、选项即时保存、旧 `config.ini` 导入、恢复默认、托盘开关同步。
+5. **发布包无外部控制器**：确认便携 zip 中没有 `PiliNaraPiPController.exe`、`pipctl_core.dll` 或控制器 `config.ini`；`libmpv-2.dll` 是播放器依赖，不是控制器 DLL。
 
 ## 构建说明
 
