@@ -1,16 +1,16 @@
 import 'dart:io';
 
-import 'package:PiliPlus/utils/storage.dart';
-import 'package:PiliPlus/utils/storage_key.dart';
+import 'package:PiliPlus/services/pip_controller/pip_controller_config.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 
-/// Phase 1 bridge for the in-process Windows PiP controller.
+/// Bridge for the in-process Windows PiP controller.
 ///
-/// The native side owns the global keyboard hook and window/foreground gating.
-/// Dart owns the settings, status display and (in later phases) player actions.
+/// The native side owns the global keyboard hook, window/foreground gating and
+/// mouse pass-through; Dart owns the settings, status display and playback
+/// actions.
 class PipControllerService {
   PipControllerService._();
 
@@ -19,16 +19,12 @@ class PipControllerService {
   static const MethodChannel _channel =
       MethodChannel('pilinara/pip_controller');
 
-  /// Default seek step for the forward/back hotkeys.
-  ///
-  /// The native side uses the same 3.0s default and will publish a configured
-  /// value through `configure` in a later phase.
-  static const double stepSeconds = 3.0;
-
   final ValueNotifier<bool> enabled = ValueNotifier<bool>(false);
   final ValueNotifier<Map<String, dynamic>?> status =
       ValueNotifier<Map<String, dynamic>?>(null);
   final ValueNotifier<String?> lastHotkey = ValueNotifier<String?>(null);
+  final ValueNotifier<PipControllerConfig> config =
+      ValueNotifier<PipControllerConfig>(PipControllerConfig.defaults);
 
   /// Set by the active PiP player. Cleared when PiP exits.
   void Function(String action)? onAction;
@@ -36,9 +32,20 @@ class PipControllerService {
   void Function(double speed)? onSpeedStart;
   void Function()? onSpeedEnd;
 
+  /// Set by the settings page while capturing a hotkey.
+  void Function(int modifiers, int vk)? onCaptured;
+  void Function()? onCaptureCancelled;
+
   bool _initialized = false;
+  bool _capturing = false;
+  String? _captureAction;
 
   bool get _supported => Platform.isWindows;
+
+  bool get isCapturing => _capturing;
+  String? get captureAction => _captureAction;
+
+  double get stepSeconds => config.value.stepSeconds;
 
   Future<void> init() async {
     if (!_supported || _initialized) {
@@ -47,10 +54,20 @@ class PipControllerService {
     _initialized = true;
     _channel.setMethodCallHandler(_onMethodCall);
 
+    config.value = PipControllerConfig(
+      hotkeys: Pref.pipControllerHotkeys,
+      longPressMs: Pref.pipControllerLongPressMs,
+      stepSeconds: Pref.pipControllerStep,
+      longSpeed: Pref.pipControllerLongSpeed,
+      foregroundProcess: Pref.pipControllerForeground,
+      mousePassthrough: Pref.pipControllerMousePassthrough,
+    ).normalized();
+
     final wanted = Pref.pipControllerEnabled;
     enabled.value = wanted;
 
     try {
+      await _applyNativeConfig();
       // Reset transient native state after a Dart hot restart.
       await _channel.invokeMethod<void>('setPipMode', false);
       await _channel.invokeMethod<void>('setWindowVisible', true);
@@ -59,10 +76,7 @@ class PipControllerService {
         final ok = await setEnabled(true, persist: false);
         if (!ok) {
           enabled.value = false;
-          await GStorage.setting.put(
-            SettingBoxKey.pipControllerEnabled,
-            false,
-          );
+          await Pref.setPipControllerEnabled(false);
         }
       } else {
         await _channel.invokeMethod<bool>('setEnabled', false);
@@ -82,19 +96,20 @@ class PipControllerService {
     }
 
     if (!value) {
+      _cancelCaptureInternal(notify: true);
       onSpeedEnd?.call();
     }
 
     try {
+      if (value) {
+        await _applyNativeConfig();
+      }
       final ok =
           await _channel.invokeMethod<bool>('setEnabled', value) ?? false;
       if (value && !ok) {
         enabled.value = false;
         if (persist) {
-          await GStorage.setting.put(
-            SettingBoxKey.pipControllerEnabled,
-            false,
-          );
+          await Pref.setPipControllerEnabled(false);
         }
         SmartDialog.showToast('画中画控制器启动失败，请查看错误日志');
         await refreshStatus();
@@ -103,10 +118,7 @@ class PipControllerService {
 
       enabled.value = value;
       if (persist) {
-        await GStorage.setting.put(
-          SettingBoxKey.pipControllerEnabled,
-          value,
-        );
+        await Pref.setPipControllerEnabled(value);
       }
       await refreshStatus();
       return true;
@@ -116,14 +128,26 @@ class PipControllerService {
       }
       enabled.value = false;
       if (persist) {
-        await GStorage.setting.put(
-          SettingBoxKey.pipControllerEnabled,
-          false,
-        );
+        await Pref.setPipControllerEnabled(false);
       }
       SmartDialog.showToast('画中画控制器不可用');
       return false;
     }
+  }
+
+  /// Persists and applies a settings-page change. Returns the normalized
+  /// configuration that was actually stored.
+  Future<PipControllerConfig> applyConfig(PipControllerConfig next) async {
+    final normalized = next.normalized();
+    config.value = normalized;
+    await _saveConfig(normalized);
+    if (_supported && _initialized) {
+      final ok = await _applyNativeConfig();
+      if (!ok) {
+        SmartDialog.showToast('快捷键配置应用失败，将在下次启动时重试');
+      }
+    }
+    return normalized;
   }
 
   Future<void> setPipMode(bool value) async {
@@ -150,6 +174,44 @@ class PipControllerService {
     }
     try {
       await _channel.invokeMethod<void>('setCaptureMode', value);
+    } catch (_) {}
+  }
+
+  Future<bool> beginCapture(String action) async {
+    if (!_supported || !_initialized || !enabled.value) {
+      return false;
+    }
+    if (status.value?['hookInstalled'] != true) {
+      await refreshStatus();
+      if (status.value?['hookInstalled'] != true) {
+        return false;
+      }
+    }
+    // Set the Dart-side flag before the native call so a very fast key press
+    // cannot be dropped between the two.
+    _capturing = true;
+    _captureAction = action;
+    try {
+      await _channel.invokeMethod<void>('setCaptureMode', true);
+      if (!_capturing) {
+        // The dialog was cancelled while the channel call was in flight.
+        await _channel.invokeMethod<void>('setCaptureMode', false);
+        return false;
+      }
+      return true;
+    } catch (_) {
+      _resetCapture();
+      return false;
+    }
+  }
+
+  Future<void> cancelCapture() async {
+    _resetCapture();
+    if (!_supported || !_initialized) {
+      return;
+    }
+    try {
+      await _channel.invokeMethod<void>('setCaptureMode', false);
     } catch (_) {}
   }
 
@@ -183,7 +245,10 @@ class PipControllerService {
     if (!_supported || !_initialized) {
       return;
     }
+    _cancelCaptureInternal(notify: true);
     onSpeedEnd?.call();
+    onCaptured = null;
+    onCaptureCancelled = null;
     onAction = null;
     onSeek = null;
     onSpeedStart = null;
@@ -193,6 +258,48 @@ class PipControllerService {
       await _channel.invokeMethod<void>('dispose');
     } catch (_) {}
     _initialized = false;
+  }
+
+  Future<bool> _applyNativeConfig() async {
+    if (!_supported || !_initialized) {
+      return false;
+    }
+    try {
+      return await _channel.invokeMethod<bool>(
+            'configure',
+            config.value.toChannelMap(),
+          ) ??
+          false;
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('PipControllerService.configure failed: $e');
+      }
+      return false;
+    }
+  }
+
+  Future<void> _saveConfig(PipControllerConfig value) async {
+    await Future.wait([
+      Pref.setPipControllerHotkeys(value.hotkeys),
+      Pref.setPipControllerLongPressMs(value.longPressMs),
+      Pref.setPipControllerStep(value.stepSeconds),
+      Pref.setPipControllerLongSpeed(value.longSpeed),
+      Pref.setPipControllerForeground(value.foregroundProcess),
+      Pref.setPipControllerMousePassthrough(value.mousePassthrough),
+    ]);
+  }
+
+  void _resetCapture() {
+    _capturing = false;
+    _captureAction = null;
+  }
+
+  void _cancelCaptureInternal({required bool notify}) {
+    if (!_capturing) return;
+    _resetCapture();
+    if (notify) {
+      onCaptureCancelled?.call();
+    }
   }
 
   Future<void> _onMethodCall(MethodCall call) async {
@@ -236,6 +343,23 @@ class PipControllerService {
       }
       case 'onSpeedEnd': {
         onSpeedEnd?.call();
+        break;
+      }
+      case 'onCapture': {
+        if (!_capturing) break;
+        final args = call.arguments;
+        final mods = args is Map ? args['modifiers'] : null;
+        final vk = args is Map ? args['vk'] : null;
+        final modifiers = mods is num ? mods.toInt() : 0;
+        final key = vk is num ? vk.toInt() : 0;
+        _resetCapture();
+        onCaptured?.call(modifiers, key);
+        break;
+      }
+      case 'onCaptureCancelled': {
+        if (!_capturing) break;
+        _resetCapture();
+        onCaptureCancelled?.call();
         break;
       }
       case 'onStatus': {

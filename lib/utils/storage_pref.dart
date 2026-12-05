@@ -33,6 +33,7 @@ import 'package:PiliPlus/models/user/info.dart';
 import 'package:PiliPlus/pages/setting/pages/fullscreen_sc.dart'
     show kFullScreenSCWidth;
 import 'package:PiliPlus/plugin/pl_player/models/audio_output_type.dart';
+import 'package:PiliPlus/services/pip_controller/pip_controller_config.dart';
 import 'package:PiliPlus/plugin/pl_player/models/bottom_progress_behavior.dart';
 import 'package:PiliPlus/plugin/pl_player/models/fullscreen_mode.dart';
 import 'package:PiliPlus/plugin/pl_player/models/hwdec_type.dart';
@@ -1563,8 +1564,80 @@ abstract final class Pref {
   static bool get minimizeOnExit =>
       _setting.get(SettingBoxKey.minimizeOnExit, defaultValue: true);
 
-  static bool get pipControllerEnabled =>
-      _setting.get(SettingBoxKey.pipControllerEnabled, defaultValue: false);
+  static bool get pipControllerEnabled {
+    final value = _setting.get(SettingBoxKey.pipControllerEnabled);
+    return value is bool ? value : false;
+  }
+
+  static Map<String, String> get pipControllerHotkeys {
+    final result = Map<String, String>.of(pipDefaultHotkeys);
+    final stored = _setting.get(SettingBoxKey.pipControllerHotkeys);
+    if (stored is Map) {
+      for (final action in pipActionOrder) {
+        final value = stored[action];
+        if (value is String) result[action] = value;
+      }
+    }
+    return result;
+  }
+
+  static int get pipControllerLongPressMs {
+    final value = _setting.get(SettingBoxKey.pipControllerLongPressMs);
+    return value is num ? value.toInt().clamp(100, 2000).toInt() : 280;
+  }
+
+  static double get pipControllerStep {
+    final value = _setting.get(SettingBoxKey.pipControllerStep);
+    return value is num
+        ? value.toDouble().clamp(1.0, 30.0).toDouble()
+        : 3.0;
+  }
+
+  static double get pipControllerLongSpeed {
+    final value = _setting.get(SettingBoxKey.pipControllerLongSpeed);
+    return value is num
+        ? value.toDouble().clamp(1.0, 5.0).toDouble()
+        : 2.0;
+  }
+
+  static String get pipControllerForeground {
+    final value = _setting.get(SettingBoxKey.pipControllerForeground);
+    return value is String ? value : '';
+  }
+
+  static bool get pipControllerMousePassthrough {
+    final value = _setting.get(SettingBoxKey.pipControllerMousePassthrough);
+    return value is bool ? value : true;
+  }
+
+  static bool get pipControllerConsentShown {
+    final value = _setting.get(SettingBoxKey.pipControllerConsentShown);
+    return value is bool ? value : false;
+  }
+
+  static Future<void> setPipControllerHotkeys(Map<String, String> value) =>
+      _setting.put(SettingBoxKey.pipControllerHotkeys, value);
+
+  static Future<void> setPipControllerEnabled(bool value) =>
+      _setting.put(SettingBoxKey.pipControllerEnabled, value);
+
+  static Future<void> setPipControllerLongPressMs(int value) =>
+      _setting.put(SettingBoxKey.pipControllerLongPressMs, value);
+
+  static Future<void> setPipControllerStep(double value) =>
+      _setting.put(SettingBoxKey.pipControllerStep, value);
+
+  static Future<void> setPipControllerLongSpeed(double value) =>
+      _setting.put(SettingBoxKey.pipControllerLongSpeed, value);
+
+  static Future<void> setPipControllerForeground(String value) =>
+      _setting.put(SettingBoxKey.pipControllerForeground, value);
+
+  static Future<void> setPipControllerMousePassthrough(bool value) =>
+      _setting.put(SettingBoxKey.pipControllerMousePassthrough, value);
+
+  static Future<void> setPipControllerConsentShown(bool value) =>
+      _setting.put(SettingBoxKey.pipControllerConsentShown, value);
 
   static Size get windowSize {
     final List<double>? size = (_setting.get(SettingBoxKey.windowSize) as List?)

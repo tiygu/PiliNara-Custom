@@ -18,6 +18,10 @@ constexpr wchar_t kHookWindowClass[] = L"PiliNaraPipControllerHook";
 constexpr wchar_t kPassthroughProp[] =
     L"PiliNaraPiPController.Passthrough";
 constexpr UINT_PTR kForegroundTimerId = 0x5044;
+constexpr UINT kModCtrl = 1;
+constexpr UINT kModAlt = 2;
+constexpr UINT kModShift = 4;
+constexpr UINT kModWin = 8;
 
 // Removes only the bits recorded in kPassthroughProp. If another owner
 // (window_manager) is currently using WS_EX_LAYERED for opacity, keep layered
@@ -206,6 +210,25 @@ bool PipController::OnWindowMessage(HWND window,
     }
     case kMsgSpeedEnd:
       NotifySpeedEnd();
+      *result = 0;
+      return true;
+    case kMsgCapture: {
+      if (!disposed_.load() && channel_ != nullptr) {
+        flutter::EncodableMap event;
+        event[flutter::EncodableValue("modifiers")] =
+            flutter::EncodableValue(static_cast<int32_t>(wparam));
+        event[flutter::EncodableValue("vk")] =
+            flutter::EncodableValue(static_cast<int32_t>(lparam));
+        channel_->InvokeMethod("onCapture",
+                               std::make_unique<flutter::EncodableValue>(event));
+      }
+      *result = 0;
+      return true;
+    }
+    case kMsgCaptureCancelled:
+      if (!disposed_.load() && channel_ != nullptr) {
+        channel_->InvokeMethod("onCaptureCancelled", nullptr);
+      }
       *result = 0;
       return true;
     default:
@@ -633,8 +656,29 @@ LRESULT PipController::HandleKeyboardHook(int code,
     return 1;
   }
 
-  if (!enabled_.load() || !pip_mode_.load() || !window_visible_.load() ||
-      capture_mode_.load()) {
+  // Capture mode ignores normal gating (even when PiliNara is foreground)
+  // and consumes the next non-modifier key. Alt+Tab must pass through so the
+  // user can leave the app; the resulting foreground change cancels capture.
+  if (capture_mode_.load()) {
+    const UINT modifiers = CurrentModifiers();
+    if (vk == VK_TAB && (modifiers & kModAlt) != 0) {
+      return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+    }
+    capture_mode_.store(false);
+    if (vk == VK_ESCAPE) {
+      PostMessage(main_window_, kMsgCaptureCancelled, 0, 0);
+    } else {
+      PostMessage(main_window_, kMsgCapture,
+                  static_cast<WPARAM>(modifiers), static_cast<LPARAM>(vk));
+    }
+    // Swallow the captured key and its matching keyup so the Flutter page
+    // never receives it.
+    suppressed_vks_[vk] = -1;
+    active_vks_.insert(vk);
+    return 1;
+  }
+
+  if (!enabled_.load() || !pip_mode_.load() || !window_visible_.load()) {
     return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
   }
 
@@ -802,6 +846,12 @@ void PipController::RefreshForegroundCache() {
     // foreground change must be applied on the platform thread promptly.
     PostMessage(main_window_, kMsgUpdatePassthrough, 0, 0);
   }
+  if (!self_foreground && capture_mode_.exchange(false) &&
+      main_window_ != nullptr) {
+    // Alt+Tab / clicking another app cancels hotkey capture so the user does
+    // not keep swallowing keys in another program.
+    PostMessage(main_window_, kMsgCaptureCancelled, 0, 0);
+  }
 
   std::wstring process_name;
   if (pid != 0) {
@@ -857,17 +907,17 @@ bool PipController::MatchesForegroundFilter(
 UINT PipController::CurrentModifiers() {
   UINT modifiers = 0;
   if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) {
-    modifiers |= 1;  // Ctrl
+    modifiers |= kModCtrl;
   }
   if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) {
-    modifiers |= 2;  // Alt
+    modifiers |= kModAlt;
   }
   if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) {
-    modifiers |= 4;  // Shift
+    modifiers |= kModShift;
   }
   if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) ||
       ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0)) {
-    modifiers |= 8;  // Win
+    modifiers |= kModWin;
   }
   return modifiers;
 }
@@ -921,17 +971,20 @@ void PipController::SetPipMode(bool value) {
     NotifySpeedEnd();
   }
   UpdatePassthrough();
+  NotifyStatus();
 }
 
 void PipController::SetWindowVisible(bool value) {
   window_visible_.store(value);
   UpdatePassthrough();
+  NotifyStatus();
 }
 
 void PipController::SetCaptureMode(bool value) {
   capture_mode_.store(value);
   PostHookMessage(kMsgSetCapture, value ? TRUE : FALSE, 0);
   UpdatePassthrough();
+  NotifyStatus();
 }
 
 void PipController::Configure(const flutter::EncodableMap& config) {

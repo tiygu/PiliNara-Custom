@@ -443,7 +443,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         if (!playerStatus.isPlaying) unawaited(play());
         break;
       case 'back':
-        _seekByPipStep(-PipControllerService.stepSeconds);
+        _seekByPipStep(-PipControllerService.instance.stepSeconds);
         break;
     }
   }

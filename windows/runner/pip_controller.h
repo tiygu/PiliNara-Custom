@@ -76,6 +76,8 @@ class PipController {
   static constexpr UINT kMsgUpdatePassthrough = WM_APP + 0x513;
   static constexpr UINT kMsgSpeedStart = WM_APP + 0x514;
   static constexpr UINT kMsgSpeedEnd = WM_APP + 0x515;
+  static constexpr UINT kMsgCapture = WM_APP + 0x516;
+  static constexpr UINT kMsgCaptureCancelled = WM_APP + 0x517;
 
   // Messages sent to the hook thread message window.
   static constexpr UINT kMsgSetEnabled = WM_APP + 0x520;

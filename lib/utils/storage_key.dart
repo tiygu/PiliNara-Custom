@@ -237,7 +237,14 @@ abstract final class SettingBoxKey {
       desktopVolume = 'desktopVolume',
       showTrayIcon = 'showTrayIcon',
       uiScale = 'uiScale',
-      pipControllerEnabled = 'pipControllerEnabled';
+      pipControllerEnabled = 'pipControllerEnabled',
+      pipControllerHotkeys = 'pipControllerHotkeys',
+      pipControllerLongPressMs = 'pipControllerLongPressMs',
+      pipControllerStep = 'pipControllerStep',
+      pipControllerLongSpeed = 'pipControllerLongSpeed',
+      pipControllerForeground = 'pipControllerForeground',
+      pipControllerMousePassthrough = 'pipControllerMousePassthrough',
+      pipControllerConsentShown = 'pipControllerConsentShown';
 
   static const String subtitlePreferenceV2 = 'subtitlePreferenceV2',
       enableDragSubtitle = 'enableDragSubtitle',
