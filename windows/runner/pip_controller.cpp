@@ -111,7 +111,7 @@ void PipController::Dispose() {
   ReleaseSingletonMutex();
 
   if (channel_) {
-    channel_->SetMethodCallHandler(nullptr);
+    channel_->SetMethodCallHandler({});
     channel_.reset();
   }
 }
