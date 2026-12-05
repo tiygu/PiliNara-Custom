@@ -14,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
 
 #include <windows.h>
@@ -67,6 +68,7 @@ class PipController {
   struct HotkeyConfig {
     std::array<HotkeyBinding, 7> bindings{};
     std::wstring foreground_filter;
+    double step_seconds = 3.0;
   };
 
   // Messages posted by the hook thread to the platform thread.
@@ -108,7 +110,7 @@ class PipController {
   void HookThreadMain(uint64_t generation,
                       std::shared_ptr<std::promise<bool>> ready);
   void OnHookExited(uint64_t generation);
-  void DispatchHotkey(int action);
+  void DispatchHotkey(int action, bool is_up);
 
   void SetPipMode(bool value);
   void SetWindowVisible(bool value);
@@ -178,7 +180,8 @@ class PipController {
   HANDLE singleton_mutex_ = nullptr;
 
   // Hook-thread-only state (never read from the platform thread).
-  std::unordered_set<UINT> suppressed_vks_;
+  // VK -> action index, kept until the matching keyup is swallowed.
+  std::unordered_map<UINT, int> suppressed_vks_;
   std::unordered_set<UINT> active_vks_;
   bool retiring_ = false;
   HHOOK keyboard_hook_ = nullptr;

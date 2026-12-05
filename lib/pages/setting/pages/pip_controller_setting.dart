@@ -131,8 +131,8 @@ class _PipControllerSettingPageState extends State<PipControllerSettingPage> {
             const Padding(
               padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
               child: Text(
-                'Phase 1：当前只提供总开关、钩子状态和基础热键事件。'
-                '播放控制、长按倍速、鼠标穿透和完整快捷键编辑会在后续阶段加入。',
+                'Phase 2：支持总开关、钩子状态、暂停/播放/快退/快进。'
+                '长按倍速、最小化/恢复、鼠标穿透和完整快捷键编辑会在后续阶段加入。',
                 style: TextStyle(fontSize: 12),
               ),
             ),

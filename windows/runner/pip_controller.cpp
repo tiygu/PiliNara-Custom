@@ -128,7 +128,7 @@ bool PipController::OnWindowMessage(HWND window,
       *result = 0;
       return true;
     case kMsgHotkey:
-      DispatchHotkey(static_cast<int>(wparam));
+      DispatchHotkey(static_cast<int>(wparam), lparam != 0);
       *result = 0;
       return true;
     case kMsgStatusChanged:
@@ -500,9 +500,14 @@ LRESULT PipController::HandleKeyboardHook(int code,
   if (is_up) {
     const auto suppressed = suppressed_vks_.find(vk);
     if (suppressed != suppressed_vks_.end()) {
+      const int action = suppressed->second;
       suppressed_vks_.erase(suppressed);
       active_vks_.erase(vk);
-      // Keep swallowing the keyup even if gating changed while held.
+      // Forward is a short-press seek on keyup; other actions already ran on
+      // keydown. Keep swallowing the keyup even if gating changed while held.
+      if (action == kForward) {
+        PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 1);
+      }
       return 1;
     }
     return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
@@ -558,7 +563,7 @@ LRESULT PipController::HandleKeyboardHook(int code,
     return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
   }
 
-  suppressed_vks_.insert(vk);
+  suppressed_vks_[vk] = action;
   active_vks_.insert(vk);
   PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 0);
   return 1;
@@ -792,6 +797,24 @@ void PipController::Configure(const flutter::EncodableMap& config) {
     }
   }
 
+  if (const auto* value = FindMapValue(config, "step")) {
+    double step = 0.0;
+    bool valid = false;
+    if (const auto* number = std::get_if<double>(value)) {
+      step = *number;
+      valid = true;
+    } else if (const auto* number = std::get_if<int32_t>(value)) {
+      step = static_cast<double>(*number);
+      valid = true;
+    } else if (const auto* number = std::get_if<int64_t>(value)) {
+      step = static_cast<double>(*number);
+      valid = true;
+    }
+    if (valid) {
+      next->step_seconds = std::clamp(step, 0.5, 60.0);
+    }
+  }
+
   if (const auto* value = FindMapValue(config, "hotkeys")) {
     if (const auto* list = std::get_if<flutter::EncodableList>(value)) {
       const size_t count = std::min(list->size(), next->bindings.size());
@@ -847,7 +870,7 @@ flutter::EncodableMap PipController::GetStatus() const {
   return status;
 }
 
-void PipController::DispatchHotkey(int action) {
+void PipController::DispatchHotkey(int action, bool is_up) {
   if (disposed_.load() || channel_ == nullptr || action < 0 ||
       action >= kActionCount) {
     return;
@@ -855,11 +878,37 @@ void PipController::DispatchHotkey(int action) {
 
   static const char* kActionNames[] = {
       "toggle", "pause", "play", "back", "forward", "minimize", "unlock"};
-  flutter::EncodableMap event;
-  event[flutter::EncodableValue("action")] =
-      flutter::EncodableValue(std::string(kActionNames[action]));
-  channel_->InvokeMethod("onHotkey",
-                         std::make_unique<flutter::EncodableValue>(event));
+
+  if (!is_up) {
+    // Debug/status event for every matched binding.
+    flutter::EncodableMap hotkey;
+    hotkey[flutter::EncodableValue("action")] =
+        flutter::EncodableValue(std::string(kActionNames[action]));
+    channel_->InvokeMethod("onHotkey",
+                           std::make_unique<flutter::EncodableValue>(hotkey));
+
+    // Playback actions run on keydown. Forward waits for keyup so later
+    // phases can turn a long hold into a speed boost.
+    if (action == kToggle || action == kPause || action == kPlay ||
+        action == kBack) {
+      flutter::EncodableMap event;
+      event[flutter::EncodableValue("action")] =
+          flutter::EncodableValue(std::string(kActionNames[action]));
+      channel_->InvokeMethod("onAction",
+                             std::make_unique<flutter::EncodableValue>(event));
+    }
+    return;
+  }
+
+  if (action == kForward) {
+    auto config = LoadHotkeyConfig();
+    const double step = config ? config->step_seconds : 3.0;
+    flutter::EncodableMap event;
+    event[flutter::EncodableValue("deltaSeconds")] =
+        flutter::EncodableValue(step);
+    channel_->InvokeMethod("onSeek",
+                           std::make_unique<flutter::EncodableValue>(event));
+  }
 }
 
 void PipController::NotifyStatus() {

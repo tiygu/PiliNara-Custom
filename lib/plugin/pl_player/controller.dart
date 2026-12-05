@@ -351,7 +351,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (window == null) return;
 
     isDesktopPip = false;
-    PipControllerService.instance.setPipMode(false);
+    final service = PipControllerService.instance;
+    service.onAction = null;
+    service.onSeek = null;
+    service.setPipMode(false);
     if (showWindowTitleBar) window.titleBarStyle = .normal;
     window
       ..minimumSize = _lastMinSize
@@ -367,7 +370,10 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     if (isFullScreen.value) return;
 
     isDesktopPip = true;
-    PipControllerService.instance.setPipMode(true);
+    final service = PipControllerService.instance;
+    service.setPipMode(true);
+    service.onAction = _handlePipControllerAction;
+    service.onSeek = _handlePipControllerSeek;
 
     _lastMinSize = window.minimumSize;
     _lastWindowBounds = window.bounds;
@@ -406,6 +412,55 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       window.contentSize = size;
     }
     window.aspectRatio = aspectRatio;
+  }
+
+  void _handlePipControllerAction(String action) {
+    if (!isDesktopPip || _playerCount == 0 || _videoPlayerController == null) {
+      return;
+    }
+    switch (action) {
+      case 'toggle':
+        if (playerStatus.isPlaying) {
+          unawaited(pause());
+        } else {
+          unawaited(play());
+        }
+        break;
+      case 'pause':
+        if (playerStatus.isPlaying) unawaited(pause());
+        break;
+      case 'play':
+        if (!playerStatus.isPlaying) unawaited(play());
+        break;
+      case 'back':
+        _seekByPipStep(-PipControllerService.stepSeconds);
+        break;
+    }
+  }
+
+  void _handlePipControllerSeek(double deltaSeconds) {
+    if (!isDesktopPip) return;
+    _seekByPipStep(deltaSeconds);
+  }
+
+  /// Seek by |deltaSeconds| relative to the current position. Seeks are
+  /// clamped to [0, duration] and skipped for live streams.
+  void _seekByPipStep(double deltaSeconds) {
+    if (isLive ||
+        deltaSeconds == 0 ||
+        _playerCount == 0 ||
+        _videoPlayerController == null) {
+      return;
+    }
+    final totalMs = durationInMilliseconds;
+    if (totalMs <= 0) return;
+    final currentMs = positionInMilliseconds;
+    final targetMs = (currentMs + deltaSeconds * 1000)
+        .round()
+        .clamp(0, totalMs)
+        .toInt();
+    if (targetMs == currentMs) return;
+    unawaited(seekTo(Duration(milliseconds: targetMs)));
   }
 
   void toggleDesktopPip() {

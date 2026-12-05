@@ -19,10 +19,20 @@ class PipControllerService {
   static const MethodChannel _channel =
       MethodChannel('pilinara/pip_controller');
 
+  /// Default seek step for the forward/back hotkeys.
+  ///
+  /// The native side uses the same 3.0s default and will publish a configured
+  /// value through `configure` in a later phase.
+  static const double stepSeconds = 3.0;
+
   final ValueNotifier<bool> enabled = ValueNotifier<bool>(false);
   final ValueNotifier<Map<String, dynamic>?> status =
       ValueNotifier<Map<String, dynamic>?>(null);
   final ValueNotifier<String?> lastHotkey = ValueNotifier<String?>(null);
+
+  /// Set by the active PiP player. Cleared when PiP exits.
+  void Function(String action)? onAction;
+  void Function(double deltaSeconds)? onSeek;
 
   bool _initialized = false;
 
@@ -167,6 +177,8 @@ class PipControllerService {
     if (!_supported || !_initialized) {
       return;
     }
+    onAction = null;
+    onSeek = null;
     try {
       await _channel.invokeMethod<bool>('setEnabled', false);
       await _channel.invokeMethod<void>('dispose');
@@ -184,6 +196,23 @@ class PipControllerService {
           if (kDebugMode) {
             debugPrint('PiP controller hotkey: $action');
           }
+        }
+        break;
+      }
+      case 'onAction': {
+        final args = call.arguments;
+        final action = args is Map ? args['action']?.toString() : null;
+        if (action != null) {
+          onAction?.call(action);
+        }
+        break;
+      }
+      case 'onSeek': {
+        final args = call.arguments;
+        final value = args is Map ? args['deltaSeconds'] : null;
+        final delta = value is num ? value.toDouble() : 0.0;
+        if (delta != 0) {
+          onSeek?.call(delta);
         }
         break;
       }
