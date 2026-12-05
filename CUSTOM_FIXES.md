@@ -45,9 +45,12 @@
 
 工作流保留在上游的 `.github/workflows/` 中：
 
-- **Build for Windows x64**：手动触发，产出 `Windows-file-x64-release`（便携 zip）和 `Windows-setup-x64-release`（安装包）。
-- `tag` 留空只上传 artifact；填写 tag 会创建 GitHub Release。
-- **Build** 工作流也可以手动勾选 `Build Win-x64`（默认不勾选，Android 默认勾选）。
+1. 打开 Actions → **Build for Windows x64** → **Run workflow**。
+2. `tag` 留空只上传 artifact；填写 `2.2.0` 会创建 GitHub Release（本仓库没有旧 tag，可以直接用这个版本号）。
+3. 构建完成后下载：
+   - `Windows-file-x64-release`：便携 zip
+   - `Windows-setup-x64-release`：安装包
+4. **Build** 工作流也可以手动勾选 `Build Win-x64`（默认不勾选，Android 默认勾选）。
 
 ## 构建说明
 
