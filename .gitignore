@@ -171,4 +171,4 @@ test*
 !/test/**
 
 # 本地下载/验证用的 Actions 产物
-artifacts/
+artifacts*/
