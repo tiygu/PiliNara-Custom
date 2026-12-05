@@ -15,6 +15,8 @@ namespace {
 PipController* g_pip_controller = nullptr;
 
 constexpr wchar_t kHookWindowClass[] = L"PiliNaraPipControllerHook";
+constexpr wchar_t kPassthroughProp[] =
+    L"PiliNaraPiPController.Passthrough";
 constexpr UINT_PTR kForegroundTimerId = 0x5044;
 
 std::string WideToUtf8(const std::wstring& value) {
@@ -71,6 +73,25 @@ bool GetInt(const flutter::EncodableValue* value, int* out) {
   return false;
 }
 
+bool GetDouble(const flutter::EncodableValue* value, double* out) {
+  if (value == nullptr) {
+    return false;
+  }
+  if (const auto* v = std::get_if<double>(value)) {
+    *out = *v;
+    return true;
+  }
+  if (const auto* v = std::get_if<int32_t>(value)) {
+    *out = static_cast<double>(*v);
+    return true;
+  }
+  if (const auto* v = std::get_if<int64_t>(value)) {
+    *out = static_cast<double>(*v);
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 PipController::PipController(HWND main_window,
@@ -93,6 +114,9 @@ PipController::PipController(HWND main_window,
       [this](const flutter::MethodCall<flutter::EncodableValue>& call,
              std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
                  result) { HandleMethodCall(call, std::move(result)); });
+
+  // Clear any pass-through bits left behind by the legacy controller.
+  UpdatePassthrough();
 }
 
 PipController::~PipController() {
@@ -133,6 +157,28 @@ bool PipController::OnWindowMessage(HWND window,
       return true;
     case kMsgStatusChanged:
       NotifyStatus();
+      *result = 0;
+      return true;
+    case kMsgUpdatePassthrough:
+      UpdatePassthrough();
+      *result = 0;
+      return true;
+    case kMsgSpeedStart: {
+      if (!disposed_.load() && channel_ != nullptr && enabled_.load() &&
+          pip_mode_.load()) {
+        auto config = LoadHotkeyConfig();
+        const double speed = config ? config->long_speed : 2.0;
+        flutter::EncodableMap event;
+        event[flutter::EncodableValue("speed")] =
+            flutter::EncodableValue(speed);
+        channel_->InvokeMethod(
+            "onSpeedStart", std::make_unique<flutter::EncodableValue>(event));
+      }
+      *result = 0;
+      return true;
+    }
+    case kMsgSpeedEnd:
+      NotifySpeedEnd();
       *result = 0;
       return true;
     default:
@@ -202,7 +248,7 @@ void PipController::HandleMethodCall(
       return;
     }
     Configure(*map);
-    result->Success();
+    result->Success(flutter::EncodableValue(true));
     return;
   }
 
@@ -226,24 +272,24 @@ void PipController::HandleMethodCall(
   }
 
   if (method == "minimize") {
-    if (main_window_ && IsWindow(main_window_)) {
-      ShowWindow(main_window_,
-                 IsIconic(main_window_) ? SW_SHOWNOACTIVATE
-                                        : SW_SHOWMINNOACTIVE);
-    }
-    result->Success();
+    ToggleMinimizeNoActivate();
+    result->Success(flutter::EncodableValue(true));
     return;
   }
 
   if (method == "suspendPassthrough") {
-    // Pass-through is a Phase 3 feature; accept the call for forward
-    // compatibility.
+    int ms = 0;
+    if (GetInt(arguments, &ms)) {
+      SuspendPassthrough(static_cast<uint32_t>(std::max(0, ms)));
+    }
     result->Success();
     return;
   }
 
   if (method == "dispose") {
     enabled_.store(false);
+    NotifySpeedEnd();
+    UpdatePassthrough();
     StopHookThread(true);
     ReleaseSingletonMutex();
     result->Success();
@@ -256,7 +302,12 @@ void PipController::HandleMethodCall(
 bool PipController::SetEnabled(bool enabled) {
   if (enabled_.load() == enabled &&
       (enabled ? hook_running_.load() : !hook_running_.load())) {
-    if (!enabled) {
+    if (enabled) {
+      UpdatePassthrough();
+    } else {
+      NotifySpeedEnd();
+      UpdatePassthrough();
+      suspended_until_.store(0);
       ReleaseSingletonMutex();
     }
     return true;
@@ -267,20 +318,26 @@ bool PipController::SetEnabled(bool enabled) {
     enabled_.store(true);
     if (hook_running_.load()) {
       PostHookMessage(kMsgSetEnabled, TRUE, 0);
+      UpdatePassthrough();
       NotifyStatus();
       return true;
     }
 
     if (!StartHookThread()) {
       enabled_.store(false);
+      UpdatePassthrough();
       ReleaseSingletonMutex();
       return false;
     }
+    UpdatePassthrough();
     return true;
   }
 
   enabled_.store(false);
   capture_mode_.store(false);
+  suspended_until_.store(0);
+  NotifySpeedEnd();
+  UpdatePassthrough();
   if (hook_running_.load()) {
     PostHookMessage(kMsgSetCapture, FALSE, 0);
     PostHookMessage(kMsgSetEnabled, FALSE, 0);
@@ -418,6 +475,8 @@ void PipController::HookThreadMain(
     SetTimer(hook_window, kForegroundTimerId, 500, nullptr);
   }
 
+  SetTimer(hook_window, kPassthroughTimerId, kPassthroughIntervalMs, nullptr);
+
   RefreshForegroundCache();
   hook_installed_.store(true);
   complete(true);
@@ -431,6 +490,8 @@ void PipController::HookThreadMain(
 
   KillTimer(hook_window, kRetireTimerId);
   KillTimer(hook_window, kForegroundTimerId);
+  KillTimer(hook_window, kPassthroughTimerId);
+  KillTimer(hook_window, kLongPressTimerId);
   if (win_event_hook_ != nullptr) {
     UnhookWinEvent(win_event_hook_);
     win_event_hook_ = nullptr;
@@ -445,6 +506,8 @@ void PipController::HookThreadMain(
   hook_running_.store(false);
   suppressed_vks_.clear();
   active_vks_.clear();
+  long_press_vk_ = 0;
+  long_press_started_ = false;
   retiring_ = false;
   g_pip_controller = nullptr;
   CoUninitialize();
@@ -472,6 +535,7 @@ void PipController::OnHookExited(uint64_t generation) {
     ReleaseSingletonMutex();
     NotifyStatus();
   }
+  UpdatePassthrough();
 }
 
 LRESULT CALLBACK PipController::HookProc(int code,
@@ -503,10 +567,24 @@ LRESULT PipController::HandleKeyboardHook(int code,
       const int action = suppressed->second;
       suppressed_vks_.erase(suppressed);
       active_vks_.erase(vk);
-      // Forward is a short-press seek on keyup; other actions already ran on
-      // keydown. Keep swallowing the keyup even if gating changed while held.
+      // Forward is a short-press seek on keyup; a long hold becomes a speed
+      // boost instead. Other actions already ran on keydown.
       if (action == kForward) {
-        PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 1);
+        const HWND hook_window = hook_window_.load();
+        if (hook_window != nullptr) {
+          KillTimer(hook_window, kLongPressTimerId);
+        }
+        if (long_press_started_) {
+          long_press_started_ = false;
+          long_press_vk_ = 0;
+          PostMessage(main_window_, kMsgSpeedEnd, 0, 0);
+        } else {
+          long_press_vk_ = 0;
+          if (enabled_.load()) {
+            PostMessage(main_window_, kMsgHotkey,
+                        static_cast<WPARAM>(action), 1);
+          }
+        }
       }
       return 1;
     }
@@ -565,6 +643,16 @@ LRESULT PipController::HandleKeyboardHook(int code,
 
   suppressed_vks_[vk] = action;
   active_vks_.insert(vk);
+  if (action == kForward) {
+    long_press_vk_ = vk;
+    long_press_started_ = false;
+    const HWND hook_window = hook_window_.load();
+    if (hook_window != nullptr) {
+      const int longpress_ms = std::max(100, config->longpress_ms);
+      SetTimer(hook_window, kLongPressTimerId,
+               static_cast<UINT>(longpress_ms), nullptr);
+    }
+  }
   PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 0);
   return 1;
 }
@@ -593,11 +681,17 @@ LRESULT CALLBACK PipController::HookWindowProc(HWND window,
       if (wparam != 0) {
         self->retiring_ = false;
         KillTimer(window, kRetireTimerId);
-      } else if (self->suppressed_vks_.empty()) {
-        PostQuitMessage(0);
       } else {
-        self->retiring_ = true;
-        SetTimer(window, kRetireTimerId, kRetireTimeoutMs, nullptr);
+        // Never let a pending long-press boost survive disabling.
+        KillTimer(window, kLongPressTimerId);
+        self->long_press_vk_ = 0;
+        self->long_press_started_ = false;
+        if (self->suppressed_vks_.empty()) {
+          PostQuitMessage(0);
+        } else {
+          self->retiring_ = true;
+          SetTimer(window, kRetireTimerId, kRetireTimeoutMs, nullptr);
+        }
       }
       return 0;
     case kMsgForceExit:
@@ -620,6 +714,22 @@ LRESULT CALLBACK PipController::HookWindowProc(HWND window,
       }
       if (wparam == kForegroundTimerId) {
         self->RefreshForegroundCache();
+        return 0;
+      }
+      if (wparam == kPassthroughTimerId) {
+        if (self->main_window_ != nullptr) {
+          PostMessage(self->main_window_, kMsgUpdatePassthrough, 0, 0);
+        }
+        return 0;
+      }
+      if (wparam == kLongPressTimerId) {
+        KillTimer(window, kLongPressTimerId);
+        if (self->enabled_.load() && self->long_press_vk_ != 0 &&
+            self->suppressed_vks_.find(self->long_press_vk_) !=
+                self->suppressed_vks_.end()) {
+          self->long_press_started_ = true;
+          PostMessage(self->main_window_, kMsgSpeedStart, 0, 0);
+        }
         return 0;
       }
       break;
@@ -659,7 +769,12 @@ void PipController::RefreshForegroundCache() {
   }
 
   const bool self_foreground = pid != 0 && pid == main_pid_;
-  self_foreground_.store(self_foreground);
+  const bool previous_self = self_foreground_.exchange(self_foreground);
+  if (previous_self != self_foreground && main_window_ != nullptr) {
+    // Pass-through depends only on whether this process is foreground, so a
+    // foreground change must be applied on the platform thread promptly.
+    PostMessage(main_window_, kMsgUpdatePassthrough, 0, 0);
+  }
 
   std::wstring process_name;
   if (pid != 0) {
@@ -774,15 +889,22 @@ std::wstring PipController::Trim(std::wstring value) {
 
 void PipController::SetPipMode(bool value) {
   pip_mode_.store(value);
+  suspended_until_.store(0);
+  if (!value) {
+    NotifySpeedEnd();
+  }
+  UpdatePassthrough();
 }
 
 void PipController::SetWindowVisible(bool value) {
   window_visible_.store(value);
+  UpdatePassthrough();
 }
 
 void PipController::SetCaptureMode(bool value) {
   capture_mode_.store(value);
   PostHookMessage(kMsgSetCapture, value ? TRUE : FALSE, 0);
+  UpdatePassthrough();
 }
 
 void PipController::Configure(const flutter::EncodableMap& config) {
@@ -799,19 +921,25 @@ void PipController::Configure(const flutter::EncodableMap& config) {
 
   if (const auto* value = FindMapValue(config, "step")) {
     double step = 0.0;
-    bool valid = false;
-    if (const auto* as_double = std::get_if<double>(value)) {
-      step = *as_double;
-      valid = true;
-    } else if (const auto* as_int = std::get_if<int32_t>(value)) {
-      step = static_cast<double>(*as_int);
-      valid = true;
-    } else if (const auto* as_int64 = std::get_if<int64_t>(value)) {
-      step = static_cast<double>(*as_int64);
-      valid = true;
-    }
-    if (valid) {
+    if (GetDouble(value, &step)) {
       next->step_seconds = std::clamp(step, 0.5, 60.0);
+    }
+  }
+
+  int longpress_ms = 0;
+  if (GetInt(FindMapValue(config, "longpressMs"), &longpress_ms)) {
+    next->longpress_ms = std::clamp(longpress_ms, 100, 2000);
+  }
+
+  double long_speed = 0.0;
+  if (GetDouble(FindMapValue(config, "longSpeed"), &long_speed) &&
+      long_speed >= 1.0) {
+    next->long_speed = std::clamp(long_speed, 1.0, 10.0);
+  }
+
+  if (const auto* value = FindMapValue(config, "mousePassthrough")) {
+    if (const auto* flag = std::get_if<bool>(value)) {
+      mouse_passthrough_.store(*flag);
     }
   }
 
@@ -835,6 +963,7 @@ void PipController::Configure(const flutter::EncodableMap& config) {
 
   StoreHotkeyConfig(std::move(next));
   PostHookMessage(kMsgRecomputeFilter, 0, 0);
+  UpdatePassthrough();
 }
 
 flutter::EncodableMap PipController::GetStatus() const {
@@ -860,7 +989,7 @@ flutter::EncodableMap PipController::GetStatus() const {
   status[flutter::EncodableValue("captureMode")] =
       flutter::EncodableValue(capture_mode_.load());
   status[flutter::EncodableValue("passthrough")] =
-      flutter::EncodableValue(false);
+      flutter::EncodableValue(passthrough_active_.load());
   status[flutter::EncodableValue("foreground")] =
       flutter::EncodableValue(WideToUtf8(foreground));
   status[flutter::EncodableValue("lastExternalForeground")] =
@@ -887,8 +1016,18 @@ void PipController::DispatchHotkey(int action, bool is_up) {
     channel_->InvokeMethod("onHotkey",
                            std::make_unique<flutter::EncodableValue>(hotkey));
 
-    // Playback actions run on keydown. Forward waits for keyup so later
-    // phases can turn a long hold into a speed boost.
+    // Minimize/restore and unlock stay entirely in the native layer.
+    if (action == kMinimize) {
+      ToggleMinimizeNoActivate();
+      return;
+    }
+    if (action == kUnlock) {
+      SuspendPassthrough(kUnlockSuspendMs);
+      return;
+    }
+
+    // Playback actions run on keydown. Forward waits for keyup so a long hold
+    // can become a speed boost instead of a seek.
     if (action == kToggle || action == kPause || action == kPlay ||
         action == kBack) {
       flutter::EncodableMap event;
@@ -909,6 +1048,94 @@ void PipController::DispatchHotkey(int action, bool is_up) {
     channel_->InvokeMethod("onSeek",
                            std::make_unique<flutter::EncodableValue>(event));
   }
+}
+
+void PipController::ToggleMinimizeNoActivate() {
+  if (main_window_ == nullptr || !IsWindow(main_window_)) {
+    return;
+  }
+  if (IsIconic(main_window_)) {
+    ShowWindow(main_window_, SW_SHOWNOACTIVATE);
+  } else {
+    ShowWindow(main_window_, SW_SHOWMINNOACTIVE);
+  }
+  UpdatePassthrough();
+}
+
+void PipController::SuspendPassthrough(uint32_t ms) {
+  suspended_until_.store(GetTickCount64() + static_cast<uint64_t>(ms));
+  UpdatePassthrough();
+}
+
+void PipController::NotifySpeedEnd() {
+  if (disposed_.load() || channel_ == nullptr) {
+    return;
+  }
+  channel_->InvokeMethod("onSpeedEnd", nullptr);
+}
+
+void PipController::UpdatePassthrough() {
+  const HWND window = main_window_;
+  if (window == nullptr || !IsWindow(window)) {
+    passthrough_active_.store(false);
+    return;
+  }
+
+  const uint64_t suspended_until = suspended_until_.load();
+  const bool suspended =
+      suspended_until != 0 && GetTickCount64() < suspended_until;
+  const bool want = enabled_.load() && pip_mode_.load() &&
+                    window_visible_.load() && !capture_mode_.load() &&
+                    mouse_passthrough_.load() && !self_foreground_.load() &&
+                    !suspended;
+  if (IsIconic(window)) {
+    // Styles on a minimized window are irrelevant, and FRAMECHANGED here
+    // could disturb the restore path. Recompute when it is restored.
+    passthrough_active_.store(want);
+    return;
+  }
+  const LONG_PTR owned =
+      reinterpret_cast<LONG_PTR>(GetPropW(window, kPassthroughProp));
+
+  if (want) {
+    const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    LONG_PTR add = WS_EX_TRANSPARENT;
+    if ((ex & WS_EX_LAYERED) == 0) {
+      add |= WS_EX_LAYERED;
+    }
+    if ((add & ~ex) == 0) {
+      // Already transparent, either from us or from an external owner.
+      passthrough_active_.store(true);
+      return;
+    }
+
+    SetWindowLongPtrW(window, GWL_EXSTYLE, ex | add);
+    const LONG_PTR actual = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    const LONG_PTR added = actual & ~ex;
+    if ((added & WS_EX_LAYERED) != 0) {
+      // Layered was added here; alpha 255 keeps the picture fully opaque.
+      SetLayeredWindowAttributes(window, 0, 255, LWA_ALPHA);
+    }
+    if (added != 0) {
+      SetPropW(window, kPassthroughProp,
+               reinterpret_cast<HANDLE>(owned | added));
+    }
+    SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+    passthrough_active_.store(true);
+    return;
+  }
+
+  if (owned != 0) {
+    const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    SetWindowLongPtrW(window, GWL_EXSTYLE, ex & ~owned);
+    RemovePropW(window, kPassthroughProp);
+    SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+  }
+  passthrough_active_.store(false);
 }
 
 void PipController::NotifyStatus() {

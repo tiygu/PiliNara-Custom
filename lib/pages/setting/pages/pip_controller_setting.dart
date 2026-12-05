@@ -92,6 +92,11 @@ class _PipControllerSettingPageState extends State<PipControllerSettingPage> {
                       trailing: Text(_boolText(status, 'windowVisible')),
                     ),
                     ListTile(
+                      leading: const Icon(Icons.touch_app),
+                      title: const Text('鼠标穿透'),
+                      trailing: Text(_boolText(status, 'passthrough')),
+                    ),
+                    ListTile(
                       leading: const Icon(Icons.window),
                       title: const Text('当前前台'),
                       subtitle: Text(_statusText(status, 'foreground')),
@@ -129,10 +134,18 @@ class _PipControllerSettingPageState extends State<PipControllerSettingPage> {
             ),
             const Divider(height: 1),
             const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+              child: Text(
+                '画中画下，PiliNara 不在前台时鼠标会穿透到下层窗口；'
+                '按解锁快捷键（默认 `[`）可临时恢复点击 20 秒，再次按下重新计时。',
+                style: TextStyle(fontSize: 12),
+              ),
+            ),
+            const Padding(
               padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
               child: Text(
-                'Phase 2：支持总开关、钩子状态、暂停/播放/快退/快进。'
-                '长按倍速、最小化/恢复、鼠标穿透和完整快捷键编辑会在后续阶段加入。',
+                'Phase 3：支持播放/暂停、快退/快进、长按倍速、最小化/恢复、鼠标穿透/解锁。'
+                '完整快捷键编辑和配置项会在 Phase 4 加入。',
                 style: TextStyle(fontSize: 12),
               ),
             ),

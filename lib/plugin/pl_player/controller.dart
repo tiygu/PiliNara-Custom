@@ -122,6 +122,11 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   final RxDouble _playbackSpeed = Pref.playSpeedDefault.obs;
   late final RxDouble _longPressSpeed = Pref.longPressSpeedDefault.obs;
 
+  /// Global (PiP hotkey) speed boost state. Kept separate from the gesture
+  /// longPressStatus/speedLocked state to avoid interference.
+  double? _speedBeforeGlobalBoost;
+  double? _lastPlaybackSpeedBeforeGlobalBoost;
+
   final RxDouble volume = RxDouble(
     PlatformUtils.isDesktop ? Pref.desktopVolume : 1.0,
   );
@@ -354,6 +359,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final service = PipControllerService.instance;
     service.onAction = null;
     service.onSeek = null;
+    service.onSpeedStart = null;
+    service.onSpeedEnd = null;
+    unawaited(endGlobalSpeedBoost());
     service.setPipMode(false);
     if (showWindowTitleBar) window.titleBarStyle = .normal;
     window
@@ -374,6 +382,8 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     service.setPipMode(true);
     service.onAction = _handlePipControllerAction;
     service.onSeek = _handlePipControllerSeek;
+    service.onSpeedStart = _handlePipControllerSpeedStart;
+    service.onSpeedEnd = _handlePipControllerSpeedEnd;
 
     _lastMinSize = window.minimumSize;
     _lastWindowBounds = window.bounds;
@@ -441,6 +451,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   void _handlePipControllerSeek(double deltaSeconds) {
     if (!isDesktopPip) return;
     _seekByPipStep(deltaSeconds);
+  }
+
+  void _handlePipControllerSpeedStart(double speed) {
+    unawaited(beginGlobalSpeedBoost(speed));
+  }
+
+  void _handlePipControllerSpeedEnd() {
+    unawaited(endGlobalSpeedBoost());
   }
 
   /// Seek by |deltaSeconds| relative to the current position. Seeks are
@@ -953,6 +971,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     playRepeat = Pref.playRepeat;
     cacheVideoQa = PlatformUtils.isMobile ? null : Pref.defaultVideoQa;
     cacheAudioQa = Pref.defaultAudioQa;
+    _resetGlobalSpeedBoost();
     if (_playbackSpeed.value != playSpeedDefault) {
       unawaited(setPlaybackSpeed(playSpeedDefault));
     }
@@ -1783,6 +1802,47 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         );
       } catch (_) {}
     }
+  }
+
+  /// Global PiP hotkey speed boost. Never lowers an existing higher speed and
+  /// is skipped while paused. Repeated begin/end calls are idempotent.
+  Future<void> beginGlobalSpeedBoost(double targetSpeed) async {
+    if (!isDesktopPip ||
+        targetSpeed <= 0 ||
+        _playerCount == 0 ||
+        _videoPlayerController == null) {
+      return;
+    }
+    if (!playerStatus.isPlaying) return;
+    if (_speedBeforeGlobalBoost != null) return;
+
+    final current = playbackSpeed;
+    final target = targetSpeed > current ? targetSpeed : current;
+    _speedBeforeGlobalBoost = current;
+    _lastPlaybackSpeedBeforeGlobalBoost = lastPlaybackSpeed;
+    if (target > current) {
+      await setPlaybackSpeed(target);
+    }
+  }
+
+  Future<void> endGlobalSpeedBoost() async {
+    final before = _speedBeforeGlobalBoost;
+    if (before == null) return;
+    final last = _lastPlaybackSpeedBeforeGlobalBoost;
+    _speedBeforeGlobalBoost = null;
+    _lastPlaybackSpeedBeforeGlobalBoost = null;
+    if (_playerCount == 0 || _videoPlayerController == null) return;
+    if (playbackSpeed != before) {
+      await setPlaybackSpeed(before);
+    }
+    if (last != null) {
+      lastPlaybackSpeed = last;
+    }
+  }
+
+  void _resetGlobalSpeedBoost() {
+    _speedBeforeGlobalBoost = null;
+    _lastPlaybackSpeedBeforeGlobalBoost = null;
   }
 
   // 还原默认速度
@@ -2854,6 +2914,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     // 每次减1，最后销毁
     resetScreenRotation();
     cancelLongPressTimer();
+    _resetGlobalSpeedBoost();
     _cancelSpeedLockHintTimer();
     speedLocked = false;
     _speedLockArmed = false;

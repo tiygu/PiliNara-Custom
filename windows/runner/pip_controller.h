@@ -21,15 +21,11 @@
 
 // In-process replacement for the external PiliNaraPiPController.exe.
 //
-// Phase 1 scope:
-//   - MethodChannel "pilinara/pip_controller"
-//   - master switch / hook install + uninstall
-//   - dedicated low-level keyboard hook thread
-//   - foreground cache + PiP/window visibility gating
-//   - hotkey matching and debug event delivery to Dart
+// Phase 1: hook thread, MethodChannel, master switch.
+// Phase 2: play/pause/seek actions.
+// Phase 3: long-press speed, minimize/restore, mouse pass-through/unlock.
 //
-// Playback actions, long-press speed, mouse pass-through and the full settings
-// UI are implemented in later phases.
+// The full settings UI and legacy config import are Phase 4.
 class PipController {
  public:
   PipController(HWND main_window, flutter::BinaryMessenger* messenger);
@@ -69,12 +65,17 @@ class PipController {
     std::array<HotkeyBinding, 7> bindings{};
     std::wstring foreground_filter;
     double step_seconds = 3.0;
+    int longpress_ms = 280;
+    double long_speed = 2.0;
   };
 
   // Messages posted by the hook thread to the platform thread.
   static constexpr UINT kMsgHookExited = WM_APP + 0x510;
   static constexpr UINT kMsgHotkey = WM_APP + 0x511;
   static constexpr UINT kMsgStatusChanged = WM_APP + 0x512;
+  static constexpr UINT kMsgUpdatePassthrough = WM_APP + 0x513;
+  static constexpr UINT kMsgSpeedStart = WM_APP + 0x514;
+  static constexpr UINT kMsgSpeedEnd = WM_APP + 0x515;
 
   // Messages sent to the hook thread message window.
   static constexpr UINT kMsgSetEnabled = WM_APP + 0x520;
@@ -83,7 +84,11 @@ class PipController {
   static constexpr UINT kMsgForceExit = WM_APP + 0x523;
 
   static constexpr UINT_PTR kRetireTimerId = 0x5043;
+  static constexpr UINT_PTR kPassthroughTimerId = 0x5045;
+  static constexpr UINT_PTR kLongPressTimerId = 0x5046;
   static constexpr UINT kRetireTimeoutMs = 1500;
+  static constexpr UINT kPassthroughIntervalMs = 1000;
+  static constexpr UINT kUnlockSuspendMs = 20000;
 
   static LRESULT CALLBACK HookProc(int code, WPARAM wparam, LPARAM lparam);
   static LRESULT CALLBACK HookWindowProc(HWND window,
@@ -111,6 +116,11 @@ class PipController {
                       std::shared_ptr<std::promise<bool>> ready);
   void OnHookExited(uint64_t generation);
   void DispatchHotkey(int action, bool is_up);
+
+  void ToggleMinimizeNoActivate();
+  void SuspendPassthrough(uint32_t ms);
+  void UpdatePassthrough();
+  void NotifySpeedEnd();
 
   void SetPipMode(bool value);
   void SetWindowVisible(bool value);
@@ -159,6 +169,10 @@ class PipController {
   std::atomic<bool> foreground_matches_{true};
   std::atomic<HWND> cached_foreground_{nullptr};
 
+  std::atomic<bool> mouse_passthrough_{true};
+  std::atomic<bool> passthrough_active_{false};
+  std::atomic<uint64_t> suspended_until_{0};
+
   mutable std::mutex config_mutex_;
   std::shared_ptr<const HotkeyConfig> hotkey_config_;
 
@@ -183,6 +197,8 @@ class PipController {
   // VK -> action index, kept until the matching keyup is swallowed.
   std::unordered_map<UINT, int> suppressed_vks_;
   std::unordered_set<UINT> active_vks_;
+  UINT long_press_vk_ = 0;
+  bool long_press_started_ = false;
   bool retiring_ = false;
   HHOOK keyboard_hook_ = nullptr;
   HWINEVENTHOOK win_event_hook_ = nullptr;

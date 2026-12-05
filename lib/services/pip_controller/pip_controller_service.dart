@@ -33,6 +33,8 @@ class PipControllerService {
   /// Set by the active PiP player. Cleared when PiP exits.
   void Function(String action)? onAction;
   void Function(double deltaSeconds)? onSeek;
+  void Function(double speed)? onSpeedStart;
+  void Function()? onSpeedEnd;
 
   bool _initialized = false;
 
@@ -77,6 +79,10 @@ class PipControllerService {
   Future<bool> setEnabled(bool value, {bool persist = true}) async {
     if (!_supported) {
       return false;
+    }
+
+    if (!value) {
+      onSpeedEnd?.call();
     }
 
     try {
@@ -177,8 +183,11 @@ class PipControllerService {
     if (!_supported || !_initialized) {
       return;
     }
+    onSpeedEnd?.call();
     onAction = null;
     onSeek = null;
+    onSpeedStart = null;
+    onSpeedEnd = null;
     try {
       await _channel.invokeMethod<bool>('setEnabled', false);
       await _channel.invokeMethod<void>('dispose');
@@ -214,6 +223,19 @@ class PipControllerService {
         if (delta != 0) {
           onSeek?.call(delta);
         }
+        break;
+      }
+      case 'onSpeedStart': {
+        final args = call.arguments;
+        final value = args is Map ? args['speed'] : null;
+        final speed = value is num ? value.toDouble() : 0.0;
+        if (speed > 0) {
+          onSpeedStart?.call(speed);
+        }
+        break;
+      }
+      case 'onSpeedEnd': {
+        onSpeedEnd?.call();
         break;
       }
       case 'onStatus': {
