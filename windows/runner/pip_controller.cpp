@@ -19,6 +19,33 @@ constexpr wchar_t kPassthroughProp[] =
     L"PiliNaraPiPController.Passthrough";
 constexpr UINT_PTR kForegroundTimerId = 0x5044;
 
+// Removes only the bits recorded in kPassthroughProp. If another owner
+// (window_manager) is currently using WS_EX_LAYERED for opacity, keep layered
+// so the hide/show workaround never flashes an opaque window.
+void RemovePassthroughBits(HWND window, LONG_PTR owned, bool update_frame) {
+  if (owned == 0) {
+    return;
+  }
+  LONG_PTR remove = owned;
+  if ((remove & WS_EX_LAYERED) != 0) {
+    COLORREF key = 0;
+    BYTE alpha = 255;
+    DWORD flags = 0;
+    if (GetLayeredWindowAttributes(window, &key, &alpha, &flags) &&
+        (flags & LWA_ALPHA) != 0 && alpha != 255) {
+      remove &= ~WS_EX_LAYERED;
+    }
+  }
+  const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
+  SetWindowLongPtrW(window, GWL_EXSTYLE, ex & ~remove);
+  RemovePropW(window, kPassthroughProp);
+  if (update_frame) {
+    SetWindowPos(window, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
+  }
+}
+
 std::string WideToUtf8(const std::wstring& value) {
   if (value.empty()) {
     return std::string();
@@ -1094,10 +1121,8 @@ void PipController::UpdatePassthrough() {
     // Do not run FRAMECHANGED on a minimized window (it can disturb the
     // restore path), but still drop our bits when pass-through must be off
     // so disabling the controller never leaves a transparent window behind.
-    if (!want && owned != 0) {
-      const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
-      SetWindowLongPtrW(window, GWL_EXSTYLE, ex & ~owned);
-      RemovePropW(window, kPassthroughProp);
+    if (!want) {
+      RemovePassthroughBits(window, owned, false);
     }
     passthrough_active_.store(want);
     return;
@@ -1134,12 +1159,7 @@ void PipController::UpdatePassthrough() {
   }
 
   if (owned != 0) {
-    const LONG_PTR ex = GetWindowLongPtrW(window, GWL_EXSTYLE);
-    SetWindowLongPtrW(window, GWL_EXSTYLE, ex & ~owned);
-    RemovePropW(window, kPassthroughProp);
-    SetWindowPos(window, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
-                     SWP_FRAMECHANGED);
+    RemovePassthroughBits(window, owned, true);
   }
   passthrough_active_.store(false);
 }
