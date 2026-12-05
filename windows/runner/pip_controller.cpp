@@ -800,14 +800,14 @@ void PipController::Configure(const flutter::EncodableMap& config) {
   if (const auto* value = FindMapValue(config, "step")) {
     double step = 0.0;
     bool valid = false;
-    if (const auto* number = std::get_if<double>(value)) {
-      step = *number;
+    if (const auto* as_double = std::get_if<double>(value)) {
+      step = *as_double;
       valid = true;
-    } else if (const auto* number = std::get_if<int32_t>(value)) {
-      step = static_cast<double>(*number);
+    } else if (const auto* as_int = std::get_if<int32_t>(value)) {
+      step = static_cast<double>(*as_int);
       valid = true;
-    } else if (const auto* number = std::get_if<int64_t>(value)) {
-      step = static_cast<double>(*number);
+    } else if (const auto* as_int64 = std::get_if<int64_t>(value)) {
+      step = static_cast<double>(*as_int64);
       valid = true;
     }
     if (valid) {
