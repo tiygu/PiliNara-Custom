@@ -1,8 +1,9 @@
 # 把画中画控制器内置到 PiliNara：设计方案
 
-> 状态：设计稿 v2，已吸收一轮 Win32/Flutter 评审  
+> 状态：设计稿 v3，已吸收两轮 Win32/Flutter 评审  
 > 目标平台：Windows 10/11 x64  
-> 本版重点修订：低级钩子按下/松开对称吞键、`suppressed_vks`、自动连发/注入键、精确修饰键、`SetWinEventHook` 前台缓存、`WS_EX_LAYERED`/opacity 冲突、`SW_SHOWMINNOACTIVE`、捕获模式失焦、Hot Restart、销毁顺序、旧控制器 mutex。  
+> 本版重点修订：`WM_SYSKEYDOWN`/F10、`IsWindowVisible` 在 opacity=0 时不可靠、`hadLayered` 只增删 `WS_EX_TRANSPARENT`、延迟卸载 1.5s 超时/重入、`WM_APP_RECOMPUTE_FILTER`、旧 mutex 开关时持有、`onCapture` 结构化回传。  
+> 上一版已吸收：对称吞键、`suppressed_vks`、自动连发/注入键、精确修饰键、`SetWinEventHook` 前台缓存、`SW_SHOWMINNOACTIVE`、捕获模式失焦、Hot Restart、销毁顺序。  
 > 相关项目：
 > - PiliNara（Flutter Windows 应用，本仓库 `tiygu/PiliNara-Custom`，上游 `Starfallan/PiliNara`）
 > - PiliNara PiP Controller（现有 C/ Win32 独立程序，本机 `PiliNara画中画控制器` 仓库）
@@ -167,11 +168,23 @@ struct PipConfig {
   2. `MethodChannel.setEnabled(true)`。
   3. 原生启动 `HotkeyThread`，安装钩子；失败则回传错误，Dart 把开关回滚为关闭并提示。
   4. 原生返回 `{hookInstalled:true}`。
-- 关闭：
-  1. `setEnabled(false)`。
-  2. 原生设置 `enabled=false`；**如果当前还有被吞住的键（`suppressed_vks` 非空）或长按倍速未结束，先不卸载钩子**，继续只吞这些键的 keyup 并结束动作；集合清空后再卸载钩子、停止线程、清除穿透、恢复窗口样式。避免“按下被吞、松开被放行”的粘键。
-  3. 如果用户在设置页主动关闭且没有按住键，立即卸载；不拦截任何按键。
-- 应用退出/崩溃：`OnDestroy` 调 `PipController::Dispose()`，先结束长按/清理穿透，再卸载钩子；窗口销毁后样式自然消失。
+- 关闭（延迟卸载状态机，统一收口在钩子线程）：
+  1. Dart/平台线程 `setEnabled(false)`：
+     - **立即**把配置快照的 `enabled` 设为 false；
+     - **立即**移除 `WS_EX_TRANSPARENT`、恢复窗口命中测试（不等 keyup）；
+     - **立即**给 Dart 发 `onSpeedEnd`（如果 long press 还在进行），并清理 `captureMode`；
+     - 给钩子线程 `PostMessage(WM_APP_SET_ENABLED, false)`，**不 join、不阻塞平台线程**；
+     - `PiPControllerSingleton_v13` 在钩子线程真正卸载后释放（通常立即；进入排空时最多 1.5 秒），避免排空期间旧外部程序启动造成双钩子。
+  2. 钩子线程收到 `WM_APP_SET_ENABLED(false)`：
+     - 若 `suppressed_vks` 为空 → 卸载 `WH_KEYBOARD_LL` + `UnhookWinEvent`，退出线程；
+     - 若不为空 → 进入 `RETIRING` 状态，继续只吞这些键的 keyup（不再接受新动作），并启动 **1.5 秒兜底定时器**；
+     - keyup 清空集合 → 立即卸载/退出；
+     - 定时器到期（例如 `Win+L` 锁屏、UAC 安全桌面导致收不到 keyup）→ **强制卸载/退出**，避免钩子永久滞留。
+  3. 排空期间用户又点开启：平台线程 `setEnabled(true)` →
+     - 如果钩子线程还在 `RETIRING`：`PostMessage(WM_APP_SET_ENABLED, true)`，线程取消退出状态和兜底定时器，恢复 `enabled=true`，不重建线程；
+     - 如果线程已经卸载退出：由平台线程按“启动新线程”的路径重新创建（先确保旧线程已 join，绝不并发 join 同一个线程）。
+  4. 没有按住键时，`WM_APP_SET_ENABLED(false)` 几乎立即完成卸载；用户感知为“开关立即生效”。
+- 应用退出/崩溃：`OnDestroy` 调 `PipController::Dispose()`，不等 keyup，直接结束长按/清理穿透/卸载钩子；窗口销毁后样式自然消失。
 - 单实例：应用本身已有单实例逻辑；内置控制器不需要额外 mutex 做单实例，但需要用旧控制器的 `PiPControllerSingleton_v13` 让它让位（见 4.13）。
 
 ### 4.3 快捷键与默认值
@@ -195,6 +208,7 @@ struct PipConfig {
 - 非捕获态 `Delete`/`Backspace` 清除当前绑定；**捕获态 `Delete` 是合法主键**，只用 Esc 取消；清除也可以点“清除”按钮。空绑定合法。
 - 重复组合自动清除后出现的那个（与现有控制器一致）。
 - 捕获时用原生 capture mode，避免按到已配置的快捷键时触发动作；失焦自动取消。
+- 允许绑定 `Win` 组合键，但 `Win+L`、`Win+D` 等属于 Windows 保留快捷键，系统可能优先处理；设置页给一句提示即可，不必禁止。
 
 ### 4.4 原生钩子线程（关键）
 
@@ -204,7 +218,7 @@ struct PipConfig {
   1. `RegisterClass` + `CreateWindowEx(..., HWND_MESSAGE, ...)` 建一个 message-only 窗口。
   2. 在该线程 `SetWindowsHookEx(WH_KEYBOARD_LL, HookProc, GetModuleHandle(nullptr), 0)`。
   3. 在同一线程 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, ..., WINEVENT_OUTOFCONTEXT)`，用于异步更新前台进程缓存（见 4.5）。
-  4. `GetMessage` 循环，处理 `WM_TIMER`（长按）、`WM_APP_PIP_*`（内部命令）、WinEvent 回调、`WM_QUIT`（退出）。
+  4. `GetMessage` 循环，处理 `WM_TIMER`（长按/卸载超时）、`WM_APP_SET_ENABLED`、`WM_APP_SET_CAPTURE`、`WM_APP_RECOMPUTE_FILTER`、`WM_APP_PIP_*`、WinEvent 回调、`WM_QUIT`（退出）。
   5. 关闭时 `UnhookWindowsHookEx` + `UnhookWinEvent` + `PostThreadMessage(WM_QUIT)` + `join`。
 - 钩子回调只做：
   - `nCode == HC_ACTION`；
@@ -228,8 +242,9 @@ struct PipConfig {
 
 这是低级钩子最重要的边界：
 
-- `WM_KEYDOWN`：如果匹配并通过 gating，则把 VK 加入 `suppressed_vks`，吞掉；否则 `CallNextHookEx`，**不加入**。
-- `WM_KEYUP`/`WM_SYSKEYUP`：
+- `WM_KEYDOWN` **或 `WM_SYSKEYDOWN`**：如果匹配并通过 gating，则把 VK 加入 `suppressed_vks`，吞掉；否则 `CallNextHookEx`，**不加入**。
+  - 按住 Alt 再按其他键（`Alt+Left`、`Alt+Backtick`）以及单独按 `F10` 时，系统发的是 `WM_SYSKEYDOWN`（0x0104），不是 `WM_KEYDOWN`；漏掉它会导致 Alt 组合和 F10 完全不生效。
+- `WM_KEYUP` **或 `WM_SYSKEYUP`**：
   - 先查 `suppressed_vks`；
   - **只要按下时吞了，松开时必须吞**，即使此时 `enabled/pipMode/前台进程` 已经变化，或者 PiP 已关闭；
   - 同时执行结束逻辑（`onSpeedEnd`、清理 `active_actions`、停止定时器）；
@@ -239,7 +254,7 @@ struct PipConfig {
 
 #### 4.5.2 自动连发与注入键
 
-- `WM_KEYDOWN` 自动连发：如果该 VK 已在 `active_actions`，继续吞，但**不要重置长按定时器**、不要重复发动作。
+- `WM_KEYDOWN`/`WM_SYSKEYDOWN` 自动连发：如果该 VK 已在 `active_actions`，继续吞，但**不要重置长按定时器**、不要重复发动作。
 - `LLKHF_INJECTED`：直接 `CallNextHookEx`，不参与匹配/吞键，避免与虚拟键盘、宏工具互相触发。
 - 只处理 `HC_ACTION`；其他 `nCode` 直接 `CallNextHookEx`。
 
@@ -253,10 +268,13 @@ struct PipConfig {
 
 #### 4.5.4 gating
 
-对每个匹配的 `WM_KEYDOWN`：
+对每个匹配的 `WM_KEYDOWN` / `WM_SYSKEYDOWN`：
 
 - `!enabled` → 放行；
 - `!pipMode` → 放行；
+- `!windowVisible`（Dart `setWindowVisible(false)` 同步的“隐藏到托盘”状态）→ **全部放行**；
+  - 不能用 `IsWindowVisible()` 判断：opacity=0 的隐藏 workaround 下它通常仍返回 TRUE；
+  - 隐藏时不允许播放/快进/最小化等动作，避免在看不见窗口时误触发；恢复窗口走托盘或后续专门的 `showNoActivate` Dart 方法；
 - `IsIconic(hwnd)` 且 action 不是 minimize → 放行；
 - 自己是前台进程（缓存的 `selfForeground`）→ 放行，让 PiliNara 自己的 P/Space/方向键逻辑工作；
 - 前台进程不匹配 `foregroundProcess` → 放行；
@@ -339,23 +357,25 @@ Dart 的 `PipControllerService` 收到原生事件后：
 条件：
 
 ```
-enabled && pipMode && mousePassthrough && !ownProcessForeground && !suspended
+enabled && pipMode && mousePassthrough && windowVisible && !ownProcessForeground && !suspended
 ```
 
-应用（仅在窗口可见、且当前 alpha 不是 0 时）：
+`windowVisible` 是 Dart `WindowController` 通过 `setWindowVisible(bool)` 同步的权威标志；**不能只用 `IsWindowVisible()`**：隐藏到托盘的 opacity=0 workaround 下，`IsWindowVisible()` 通常仍返回 TRUE。
 
-- 先 `IsWindowVisible(hwnd)`；如果窗口已隐藏到托盘，**不要改 alpha**，只确保 `WS_EX_TRANSPARENT` 已移除。
-- `SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_LAYERED)`
-- 如果窗口当前可见且 layered alpha 不是 0：`SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)`。
+应用：
+
+- 读当前 `GWL_EXSTYLE`，记录 `hadLayered = (ex & WS_EX_LAYERED) != 0`。
+- 如果 `hadLayered == true`：说明 Dart/`window_manager` 已经在管理透明度，**只加 `WS_EX_TRANSPARENT`，完全不动 `LWA_ALPHA`**。
+- 如果 `hadLayered == false`：加 `WS_EX_TRANSPARENT | WS_EX_LAYERED`，并 `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)`（此时 layered 是我们加的，alpha 255 安全）。
 - 修改 exstyle 后补一次：
   `SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);`
   让 DWM 立即刷新命中测试缓存，且不抢焦点。
 
 取消：
 
-- 只移除 `WS_EX_TRANSPARENT`；**保留 `WS_EX_LAYERED`**，避免和 PiliNara 的窗口 opacity（隐藏到托盘时的 0 透明度 workaround）互相破坏。
-- 只在窗口可见时把 alpha 恢复为 255；窗口隐藏时不要动 alpha，否则会把托盘里的窗口突然显示出来。
+- 只移除 `WS_EX_TRANSPARENT`；**绝不主动移除 `WS_EX_LAYERED`**，也不在取消路径上改 `LWA_ALPHA`。这样无论 layered 是 `window_manager` 加的、还是我们加的，都不会和托盘隐藏的 opacity=0 打架。
 - 同样补一次 `SetWindowPos(... SWP_FRAMECHANGED | SWP_NOACTIVATE)`。
+- 如果 `windowVisible == false`：只确保 `WS_EX_TRANSPARENT` 已移除，其余什么都不做（不改 alpha、不改 layered）。
 
 更新时机：
 
@@ -485,8 +505,9 @@ pipControllerConsentShown
 - 不自动扫描旧目录，避免隐私/路径问题。
 - 旧外部控制器如果还在运行：
   - **不要新造 mutex 名**——已编译的旧二进制不会认识它；
-  - 复用旧程序原本的 `PiPControllerSingleton_v13`（`CreateMutexA`，无前缀，会话命名空间）；内置控制器在运行期间持有它；
-  - 如果启动时发现该 mutex 已存在，说明旧控制器在跑：`FindWindowA("PiPControllerMainWnd_v13", NULL)` 找到旧主窗口并 `PostMessage(WM_CLOSE)`，然后持有 mutex，让旧程序退出；
+  - 复用旧程序原本的 `PiPControllerSingleton_v13`（`CreateMutexA`，无前缀，会话命名空间）；
+  - **持有/释放时机与总开关一致**：`setEnabled(true)` 时创建并持有；`setEnabled(false)` 时在钩子线程真正卸载后释放（关闭句柄；排空时最多延迟 1.5 秒），不要 PiliNara 一启动就占住，这样用户关闭内置控制器后仍可继续用旧版外部程序；
+  - 如果 `setEnabled(true)` 时发现该 mutex 已存在，说明旧控制器在跑：`FindWindowA("PiPControllerMainWnd_v13", NULL)` 找到旧主窗口并 `PostMessage(WM_CLOSE)`，然后持有 mutex，让旧程序退出；
   - 旧程序之后启动时会看到 mutex 已存在、找不到自己的主窗口，从而直接退出；
   - 若旧程序以管理员运行、PiliNara 不是，`PostMessage` 可能被 UIPI 拒绝；此时提示用户手动退出旧控制器；
   - 或者直接停止分发外部控制器。
@@ -499,8 +520,8 @@ Dart → native（`invokeMethod`）：
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
-| `setEnabled` | `bool` | `bool` | 安装/卸载钩子 |
-| `configure` | `Map` | `bool` | 热键、步长、长按、倍速、前台过滤、穿透 |
+| `setEnabled` | `bool` | `bool` | 安装/卸载钩子；开启时持有 `PiPControllerSingleton_v13`，关闭时在钩子线程退出后释放（排空最多 1.5s） |
+| `configure` | `Map` | `bool` | 热键、步长、长按、倍速、前台过滤、穿透；更新后发 `WM_APP_RECOMPUTE_FILTER` 立即重算前台匹配 |
 | `setPipMode` | `bool` | `void` | 同步 `isDesktopPip` |
 | `setCaptureMode` | `bool` | `void` | 设置页捕获快捷键时禁止动作 |
 | `setWindowVisible` | `bool` | `void` | 同步窗口是否隐藏到托盘；隐藏时禁止改 alpha |
@@ -518,7 +539,7 @@ Native → Dart（`invokeMethod`）：
 | `onSeek` | `{deltaSeconds: double}` | 短按前进 |
 | `onSpeedStart` | `{speed: double}` | 长按倍速开始 |
 | `onSpeedEnd` | - | 长按结束 |
-| `onCapture` | `{combo: string}` | 捕获到快捷键 |
+| `onCapture` | `{modifiers: int, vk: int, label: string}` | 捕获到快捷键；与 `configure` 下发的结构一致，避免 C++ 拼字符串、Dart 反解析 |
 | `onCaptureCancelled` | - | Esc 取消 / 失焦自动取消 |
 | `onStatus` | `Map` | 仅在钩子状态、前台过滤、穿透、捕获模式等**显著变化**时发送 |
 | `onError` | `{message: string}` | 钩子安装失败等 |
@@ -714,6 +735,12 @@ config.ini                    // 旧控制器配置；可选导入
 26. **最小化焦点链**：`SW_SHOWMINNOACTIVE` 最小化不改变前台游戏；恢复不激活；原本 topmost 的 PiP 恢复后仍 topmost。
 27. **旧控制器让位**：旧 `PiliNaraPiPController.exe` 正在运行时，内置控制器持有 `PiPControllerSingleton_v13` 并能让它退出；旧程序之后启动会自动退出。
 28. **状态订阅**：设置页打开才订阅 `onStatus`；关闭后不再高频推送；显示“上一个非 PiliNara 前台进程”。
+29. **`WM_SYSKEYDOWN`**：`Alt+Left`、`Alt+Backtick`、单独 `F10` 都能触发/被正确吞掉；keyup 对称；不会漏掉 Alt 组合。
+30. **隐藏到托盘穿透**：opacity=0 时 `IsWindowVisible` 仍为 TRUE 的场景下，不得改 alpha、不得让窗口突然显示；`windowVisible=false` 时普通快捷键全部放行。
+31. **延迟卸载**：按住键时关闭总开关，立即清穿透/结束倍速；keyup 后卸载；模拟收不到 keyup（锁屏/UAC）1.5 秒后强制卸载；排空期间重新开启不会重建线程/竞态。
+32. **前台过滤即时生效**：只改 `foregroundProcess`、不切换窗口，`WM_APP_RECOMPUTE_FILTER` 后立即按新规则 gating。
+33. **旧控制器互斥**：`setEnabled(true)` 才持有 `PiPControllerSingleton_v13`；关闭时在钩子线程退出后释放（排空最多 1.5s），旧外部程序之后可以重新启动；开启时旧程序被 `WM_CLOSE` 让位。
+34. **捕获数据结构**：`onCapture` 回传 `{modifiers, vk, label}`，Dart 不需要解析 C++ 字符串；`configure` 下发同样结构。
 
 ### 8.3 回归
 
@@ -744,6 +771,9 @@ config.ini                    // 旧控制器配置；可选导入
 
 - **低级钩子被 Windows 移除**：回调超时会被静默移除；用独立线程 + 快回调 + 状态心跳/重装。
 - **粘键**：按下吞了、松开因 gating 变化放行会让目标应用卡键；用 `suppressed_vks` 保证对称吞键，keyup 无条件结束长按。
+- **`WM_SYSKEYDOWN` 漏判**：`Alt+快捷键`、`F10` 走 `WM_SYSKEYDOWN`；按下判定必须同时处理 `WM_KEYDOWN || WM_SYSKEYDOWN`。
+- **隐藏窗口 alpha 误改**：`IsWindowVisible` 在 opacity=0 时可能仍为 TRUE；必须用 `windowVisible` 标志 + `hadLayered` 判断，已 layered 的窗口只增删 `WS_EX_TRANSPARENT`，不改 `LWA_ALPHA`。
+- **延迟卸载滞留/竞态**：排空 keyup 必须 1.5 秒超时强制卸载；排空期间重新开启要取消退出，不重建线程、不二次 join。
 - **自动连发/注入键**：必须识别 active action 与 `LLKHF_INJECTED`，否则会重复触发或与宏工具互相干扰。
 - **前台查询阻塞钩子**：钩子回调里禁止 `OpenProcess`/`QueryFullProcessImageNameW`；用 `SetWinEventHook` 缓存，钩子只读原子布尔值。
 - **杀软误报**：即使不注入，全局键盘钩子仍可能触发启发式；签名 + 说明 + 默认关闭可缓解。
