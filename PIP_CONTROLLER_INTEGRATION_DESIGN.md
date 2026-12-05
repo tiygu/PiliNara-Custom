@@ -1,7 +1,8 @@
 # 把画中画控制器内置到 PiliNara：设计方案
 
-> 状态：设计稿，待专业评审  
+> 状态：设计稿 v2，已吸收一轮 Win32/Flutter 评审  
 > 目标平台：Windows 10/11 x64  
+> 本版重点修订：低级钩子按下/松开对称吞键、`suppressed_vks`、自动连发/注入键、精确修饰键、`SetWinEventHook` 前台缓存、`WS_EX_LAYERED`/opacity 冲突、`SW_SHOWMINNOACTIVE`、捕获模式失焦、Hot Restart、销毁顺序、旧控制器 mutex。  
 > 相关项目：
 > - PiliNara（Flutter Windows 应用，本仓库 `tiygu/PiliNara-Custom`，上游 `Starfallan/PiliNara`）
 > - PiliNara PiP Controller（现有 C/ Win32 独立程序，本机 `PiliNara画中画控制器` 仓库）
@@ -168,10 +169,10 @@ struct PipConfig {
   4. 原生返回 `{hookInstalled:true}`。
 - 关闭：
   1. `setEnabled(false)`。
-  2. 原生卸载钩子、停止线程、清除穿透、恢复窗口样式。
-  3. 不拦截任何按键。
-- 应用退出/崩溃：`OnDestroy` 调 `PipController::Dispose()`，卸载钩子并清理样式；窗口销毁后样式自然消失。
-- 单实例：应用本身已有单实例逻辑；不需要额外 mutex。若旧外部控制器还在运行，用命名 mutex 让它退出（见 4.13）。
+  2. 原生设置 `enabled=false`；**如果当前还有被吞住的键（`suppressed_vks` 非空）或长按倍速未结束，先不卸载钩子**，继续只吞这些键的 keyup 并结束动作；集合清空后再卸载钩子、停止线程、清除穿透、恢复窗口样式。避免“按下被吞、松开被放行”的粘键。
+  3. 如果用户在设置页主动关闭且没有按住键，立即卸载；不拦截任何按键。
+- 应用退出/崩溃：`OnDestroy` 调 `PipController::Dispose()`，先结束长按/清理穿透，再卸载钩子；窗口销毁后样式自然消失。
+- 单实例：应用本身已有单实例逻辑；内置控制器不需要额外 mutex 做单实例，但需要用旧控制器的 `PiPControllerSingleton_v13` 让它让位（见 4.13）。
 
 ### 4.3 快捷键与默认值
 
@@ -191,9 +192,9 @@ struct PipConfig {
 
 - 修饰键：Ctrl / Alt / Shift / Win。
 - 主键：A-Z、0-9、F1-F24、方向键、Backtick、左右方括号、Space、Enter、Tab、Insert、Delete、Home/End/PageUp/PageDown、小键盘、媒体键。
-- `Delete` 清除绑定；空绑定合法。
+- 非捕获态 `Delete`/`Backspace` 清除当前绑定；**捕获态 `Delete` 是合法主键**，只用 Esc 取消；清除也可以点“清除”按钮。空绑定合法。
 - 重复组合自动清除后出现的那个（与现有控制器一致）。
-- 捕获时用原生 capture mode，避免按到已配置的快捷键时触发动作。
+- 捕获时用原生 capture mode，避免按到已配置的快捷键时触发动作；失焦自动取消。
 
 ### 4.4 原生钩子线程（关键）
 
@@ -202,47 +203,92 @@ struct PipConfig {
 - 创建独立 `std::thread`：
   1. `RegisterClass` + `CreateWindowEx(..., HWND_MESSAGE, ...)` 建一个 message-only 窗口。
   2. 在该线程 `SetWindowsHookEx(WH_KEYBOARD_LL, HookProc, GetModuleHandle(nullptr), 0)`。
-  3. `GetMessage` 循环，处理 `WM_TIMER`（长按）、`WM_APP_PIP_*`（内部命令）、`WM_QUIT`（退出）。
-  4. 关闭时 `UnhookWindowsHookEx` + `PostThreadMessage(WM_QUIT)` + `join`。
+  3. 在同一线程 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, ..., WINEVENT_OUTOFCONTEXT)`，用于异步更新前台进程缓存（见 4.5）。
+  4. `GetMessage` 循环，处理 `WM_TIMER`（长按）、`WM_APP_PIP_*`（内部命令）、WinEvent 回调、`WM_QUIT`（退出）。
+  5. 关闭时 `UnhookWindowsHookEx` + `UnhookWinEvent` + `PostThreadMessage(WM_QUIT)` + `join`。
 - 钩子回调只做：
   - `nCode == HC_ACTION`；
   - 忽略 `LLKHF_INJECTED`；
   - 匹配 7 个快捷键（数组很小）；
-  - 匹配后再做 PiP/前台/图标化 gating；
+  - 只读缓存的 `enabled/pipMode/foregroundMatches/selfForeground` 原子布尔值做 gating；
   - 更新按键状态、启动/停止长按定时器；
-  - `PostMessage` 给平台线程或直接 `CallNextHookEx`。
-- 不在钩子里做：文件 IO、日志、网络、Dart 调用、`OpenProcess` 的阻塞等待（可缓存）。
-- 回调目标 < 1 ms；只有匹配的键才查询前台进程，并缓存 250 ms。
+  - `PostMessage` 给平台线程或 `CallNextHookEx`。
+- **禁止**在钩子回调里做：文件 IO、日志、网络、Dart 调用、`OpenProcess`/`QueryFullProcessImageNameW` 的同步查询。前台进程只在 `SetWinEventHook` 回调里更新缓存。
+- 回调目标 < 1 ms；低级钩子回调超时会被 Windows 静默摘除。
 
 ### 4.5 按键匹配与 gating 状态机
 
-对每个 `WM_KEYDOWN`：
+钩子线程维护三个本地状态（单线程，无需加锁）：
 
-1. 如果是 `captureMode`：处理捕获（Esc 取消、Delete 清除、否则组合），吞掉，结束。
-2. 修饰键本身不算动作。
-3. 找 `vk + mods` 匹配的 action；没有则 `CallNextHookEx`。
-4. 自动重复（该 action 已 down）直接吞掉。
-5. gating（按现有控制器语义）：
-   - `!enabled` → 放行；
-   - `!pipMode` → 放行；
-   - `IsIconic(hwnd)` 且 action 不是 minimize → 放行；
-   - 自己是前台进程（`GetForegroundWindow` 的 PID == 本进程）→ 放行，让 PiliNara 自己的 P/Space/方向键逻辑工作；
-   - 前台进程不匹配 `foregroundProcess`（且不是“最小化恢复”豁免）→ 放行；
-   - 通过 → 吞掉按键并执行。
-6. 动作：
-   - `toggle/pause/play/back/minimize/unlock`：keydown 立即发 `onAction(action)`。
-   - `forward`：keydown 启动 `longPressMs` 定时器；定时器到 → `onSpeedStart()`；keyup：
-     - 已 long → `onSpeedEnd()`；
-     - 未 long → `onSeekForward(stepSeconds)`。
-   - keyup 用 VK 匹配（不要求修饰键仍按着），所以先松 Ctrl 也能恢复速度。
-7. 未匹配的键一律 `CallNextHookEx`，绝不吞。
+- `suppressed_vks`：按下时被我们吞掉的 VK 集合；
+- `active_actions`：当前按住的 action（防自动连发重复触发）；
+- `longpress_timer`：当前 forward 的长按定时器。
+
+#### 4.5.1 按下/松开对称吞键（防粘键）
+
+这是低级钩子最重要的边界：
+
+- `WM_KEYDOWN`：如果匹配并通过 gating，则把 VK 加入 `suppressed_vks`，吞掉；否则 `CallNextHookEx`，**不加入**。
+- `WM_KEYUP`/`WM_SYSKEYUP`：
+  - 先查 `suppressed_vks`；
+  - **只要按下时吞了，松开时必须吞**，即使此时 `enabled/pipMode/前台进程` 已经变化，或者 PiP 已关闭；
+  - 同时执行结束逻辑（`onSpeedEnd`、清理 `active_actions`、停止定时器）；
+  - 如果按下时没吞，松开时绝不吞。
+- 这样目标应用不会出现“只收到 keydown 没有 keyup”的粘键。
+- 特殊情况：用户在按住时 Alt+Tab、关闭 PiP、切换前台、禁用控制器，keyup 仍按 `suppressed_vks` 吞掉并结束长按倍速。
+
+#### 4.5.2 自动连发与注入键
+
+- `WM_KEYDOWN` 自动连发：如果该 VK 已在 `active_actions`，继续吞，但**不要重置长按定时器**、不要重复发动作。
+- `LLKHF_INJECTED`：直接 `CallNextHookEx`，不参与匹配/吞键，避免与虚拟键盘、宏工具互相触发。
+- 只处理 `HC_ACTION`；其他 `nCode` 直接 `CallNextHookEx`。
+
+#### 4.5.3 修饰键精确匹配
+
+- 默认快捷键是单键（`Left`/`Right`/`Backtick`），必须要求修饰键集合**完全相等**：`Ctrl+Left`、`Alt+Left`、`Win+Left` 不能误触发 PiP 快进/快退。
+- 在钩子线程里**不要用 `GetKeyState()`**（它依赖调用线程的输入队列状态，低级钩子线程里不可靠）；用以下任一方式：
+  - 在钩子回调里跟踪 Ctrl/Alt/Shift/Win 的 down/up 状态；或
+  - `GetAsyncKeyState(vk) & 0x8000` 作为兜底。
+- 修饰键本身不结束捕获、不触发动作。
+
+#### 4.5.4 gating
+
+对每个匹配的 `WM_KEYDOWN`：
+
+- `!enabled` → 放行；
+- `!pipMode` → 放行；
+- `IsIconic(hwnd)` 且 action 不是 minimize → 放行；
+- 自己是前台进程（缓存的 `selfForeground`）→ 放行，让 PiliNara 自己的 P/Space/方向键逻辑工作；
+- 前台进程不匹配 `foregroundProcess` → 放行；
+  - **例外只限“已最小化时的恢复”**：`IsIconic(hwnd) && action == minimize` 才豁免；未最小化时 `]` 仍遵循前台过滤，避免用户在浏览器/聊天框里打不出 `]`。
+- 通过 → 加入 `suppressed_vks`、吞掉并执行。
 
 `foregroundProcess` 匹配：
 
-- 取前台窗口 PID → `QueryFullProcessImageNameW` → basename；
-- 大小写不敏感；`.exe` 可省略；
-- 支持逗号分隔多个；空 = 任意；
-- 结果缓存 250 ms；缓存过期后重新查。
+- 安装钩子前后各调用一次 `RefreshForegroundCache()`（同步查询一次，只在初始化/手动刷新时做，不在钩子回调里做），填充初始缓存；
+- 由 `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` 回调更新 `cached_foreground_hwnd`、`selfForeground`、`matches_process_filter`；
+- 回调里：前台窗口 PID → `QueryFullProcessImageNameW` → basename；
+- 大小写不敏感；`.exe` 可省略；支持逗号分隔多个；空 = 任意；
+- 钩子回调只读原子布尔值；必要时用 `GetForegroundWindow() == cached_foreground_hwnd` 做一次极轻量校验，防止漏事件；
+- 如果 `SetWinEventHook` 安装失败，才退化为钩子线程每 500 ms 更新一次的缓存（仍然不在钩子回调里同步查进程）。
+
+#### 4.5.5 动作与长按语义
+
+- `toggle/pause/play/unlock`：keydown 立即执行；keyup 只清理状态。
+- `back`：keydown 立即 `-step`；**不支持长按**；自动连发不重复触发；keyup 只清理状态。
+- `forward`：keydown 启动 `longPressMs` 定时器；定时器到 → `onSpeedStart()`；keyup：
+  - 已 long → `onSpeedEnd()`；
+  - 未 long → `onSeekForward(stepSeconds)`。
+- `minimize`：**原生直接执行**（见 4.10），不经过 Dart 往返；只向 Dart 发一个可选的状态通知。
+- keyup 用 VK 匹配（不要求修饰键仍按着），所以先松 Ctrl 也能恢复速度。
+
+#### 4.5.6 捕获模式
+
+- `captureMode == true` 时，**忽略正常 gating**（即使 PiliNara 自己是前台），所有非修饰键交给捕获逻辑，防止 Flutter 设置页同时响应。
+- `Esc` 取消；纯修饰键按下不结束捕获，等待主键；**`Delete` 在捕获态是合法主键**，不再用于清除。
+- 清除绑定通过设置页的“清除”按钮（或未进入捕获态时选中项按 Delete/Backspace）。
+- 用户 Alt+Tab/切走焦点时，`EVENT_SYSTEM_FOREGROUND` 发现前台不是本进程 → 自动退出捕获模式并通知 Dart `onCaptureCancelled`，避免用户在别的软件里打不出字。
+- 捕获期间同样维护 `suppressed_vks`，keyup 对称吞掉。
 
 ### 4.6 长按倍速
 
@@ -271,14 +317,14 @@ Dart 的 `PipControllerService` 收到原生事件后：
 | `toggle` | `playerStatus.isPlaying ? pause() : play()` |
 | `pause` | `pause()` |
 | `play` | `play()` |
-| `back` | `seekTo(position - step)`，clamp 到 0 |
-| `forward`（短按） | `seekTo(position + step)`，clamp 到 duration |
+| `back` | keydown 立即 `seekTo(position - step)`，clamp 到 0；不支持长按 |
+| `forward`（短按） | keyup 时 `seekTo(position + step)`，clamp 到 duration |
 | `speedStart` | `beginGlobalSpeedBoost(longPressSpeed)` |
 | `speedEnd` | `endGlobalSpeedBoost()` |
-| `minimize` | 原生 `ToggleMinimizeNoActivate()` |
-| `unlock` | 原生 `SuspendPassthrough(20s)` |
+| `minimize` | 原生直接 `ToggleMinimizeNoActivate()`；**不经过 Dart 往返** |
+| `unlock` | 原生 `SuspendPassthrough(20s)`；再次按下 `[` 重置为 20 秒 |
 
-只有存在 `PlPlayerController.instance` 且 `isDesktopPip` 时才动作；否则忽略。播放器动作是异步的，原生不等待返回。
+只有存在 `PlPlayerController.instance` 且 `isDesktopPip` 时才动作；否则忽略。播放器动作是异步的，原生不等待返回。`minimize` 只在原生层处理，Dart 的 `minimize` 方法仅保留给设置页/托盘等 UI 调用。
 
 ### 4.8 PiP 状态同步
 
@@ -296,19 +342,25 @@ Dart 的 `PipControllerService` 收到原生事件后：
 enabled && pipMode && mousePassthrough && !ownProcessForeground && !suspended
 ```
 
-应用：
+应用（仅在窗口可见、且当前 alpha 不是 0 时）：
 
+- 先 `IsWindowVisible(hwnd)`；如果窗口已隐藏到托盘，**不要改 alpha**，只确保 `WS_EX_TRANSPARENT` 已移除。
 - `SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex | WS_EX_TRANSPARENT | WS_EX_LAYERED)`
-- `SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)`
+- 如果窗口当前可见且 layered alpha 不是 0：`SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA)`。
+- 修改 exstyle 后补一次：
+  `SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);`
+  让 DWM 立即刷新命中测试缓存，且不抢焦点。
 
 取消：
 
 - 只移除 `WS_EX_TRANSPARENT`；**保留 `WS_EX_LAYERED`**，避免和 PiliNara 的窗口 opacity（隐藏到托盘时的 0 透明度 workaround）互相破坏。
-- 恢复 alpha=255。
+- 只在窗口可见时把 alpha 恢复为 255；窗口隐藏时不要动 alpha，否则会把托盘里的窗口突然显示出来。
+- 同样补一次 `SetWindowPos(... SWP_FRAMECHANGED | SWP_NOACTIVATE)`。
 
 更新时机：
 
 - `WindowController` 的 focus/blur 事件；
+- 窗口 hide/show（Dart 显式通知原生“当前是否隐藏到托盘”）；
 - PiP 进入/退出；
 - 控制器开关；
 - 前台程序变化：`SetWinEventHook(EVENT_SYSTEM_FOREGROUND)`；失败则 1 秒定时器兜底；
@@ -319,6 +371,7 @@ enabled && pipMode && mousePassthrough && !ownProcessForeground && !suspended
 
 - 关闭控制器、退出 PiP、应用退出、`OnDestroy` 时一定移除 `WS_EX_TRANSPARENT`。
 - 不再需要窗口属性/bitmask 记录（窗口属于自己进程），但仍建议用一个 `bool passThroughApplied` 防重复。
+- 重点回归：隐藏到托盘（opacity=0）→ 显示 → 失焦穿透 → 再隐藏，全程不能出现“隐藏的窗口突然可见”或“显示后完全透明”。
 
 ### 4.10 最小化/恢复（不抢焦点）
 
@@ -329,16 +382,20 @@ void ToggleMinimizeNoActivate(HWND hwnd) {
   if (IsIconic(hwnd)) {
     ShowWindow(hwnd, SW_SHOWNOACTIVATE);
   } else {
-    ShowWindow(hwnd, SW_MINIMIZE);
+    // 不要用 SW_MINIMIZE：它会把激活转移到 Z 序下一个窗口，
+    // 可能扰动独占全屏游戏的前台链。
+    ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
   }
 }
 ```
 
 补充：
 
-- 如果窗口是隐藏到托盘（不可见）而不是最小化：`ShowWindow(hwnd, SW_SHOWNOACTIVATE)` + `SetLayeredWindowAttributes(...,255)`；不要 `SetForegroundWindow`。
+- 如果窗口是隐藏到托盘（不可见）而不是最小化：`ShowWindow(hwnd, SW_SHOWNOACTIVATE)` + 在可见后恢复 alpha=255；不要 `SetForegroundWindow`。
 - 恢复后重新计算一次穿透（前台可能是游戏）。
+- 如果窗口原本是 `WS_EX_TOPMOST`，恢复后用 `SetWindowPos(hwnd, HWND_TOPMOST, 0,0,0,0, SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE)` 补一次置顶，避免在无边框全屏游戏上方失去置顶。
 - 绝不做 `SetForegroundWindow` / `SW_RESTORE`（会激活窗口，导致独占全屏游戏最小化）。
+- `WS_EX_TOPMOST` 的恢复只应在原本就是 topmost 时执行，不要无条件强制置顶。
 
 ### 4.11 托盘
 
@@ -370,7 +427,7 @@ void ToggleMinimizeNoActivate(HWND hwnd) {
 状态
   钩子：已安装 / 未安装 / 安装失败
   画中画：是 / 否
-  当前前台：chrome.exe
+  上一个非 PiliNara 前台：chrome.exe   // 设置页自己在前台时，这个信息才有排障价值
 
 快捷键
   播放/暂停切换      [Backtick]  [清除]
@@ -394,10 +451,13 @@ void ToggleMinimizeNoActivate(HWND hwnd) {
 交互：
 
 - 总开关立即生效；失败回滚并 toast。
-- 快捷键按钮进入捕获态；Esc 取消、Delete 清除；重复组合自动清掉另一个。
+- 快捷键按钮进入捕获态；捕获态只响应 Esc 取消，`Delete` 是合法主键；清除绑定用单独的“清除”按钮（或未进入捕获态时选中项按 Delete/Backspace）。
+- 捕获态下 Alt+Tab/切走焦点自动取消，避免在别的软件里打不出字。
+- 重复组合自动清掉另一个。
 - 所有选项即时保存（debounce 300ms），不需要“保存”按钮。
 - 非 Windows 隐藏整个入口/页面。
 - 提供“恢复默认”只重置本页配置，不重置其他播放器设置。
+- 临时解锁 `[` 在 20 秒内再次按下时**重置为 20 秒**，并在状态栏提示剩余时间。
 
 ### 4.13 存储与迁移
 
@@ -424,8 +484,11 @@ pipControllerConsentShown
   - 映射到新配置；导入前预览；重复键按新规则处理。
 - 不自动扫描旧目录，避免隐私/路径问题。
 - 旧外部控制器如果还在运行：
-  - 内置控制器启用时创建命名 mutex `Local\\PiliNara.PipController.InApp`；
-  - 外部控制器启动时检查该 mutex，存在则提示“已由 PiliNara 内置控制器接管”并退出；
+  - **不要新造 mutex 名**——已编译的旧二进制不会认识它；
+  - 复用旧程序原本的 `PiPControllerSingleton_v13`（`CreateMutexA`，无前缀，会话命名空间）；内置控制器在运行期间持有它；
+  - 如果启动时发现该 mutex 已存在，说明旧控制器在跑：`FindWindowA("PiPControllerMainWnd_v13", NULL)` 找到旧主窗口并 `PostMessage(WM_CLOSE)`，然后持有 mutex，让旧程序退出；
+  - 旧程序之后启动时会看到 mutex 已存在、找不到自己的主窗口，从而直接退出；
+  - 若旧程序以管理员运行、PiliNara 不是，`PostMessage` 可能被 UIPI 拒绝；此时提示用户手动退出旧控制器；
   - 或者直接停止分发外部控制器。
 
 ### 4.14 MethodChannel 契约
@@ -440,23 +503,27 @@ Dart → native（`invokeMethod`）：
 | `configure` | `Map` | `bool` | 热键、步长、长按、倍速、前台过滤、穿透 |
 | `setPipMode` | `bool` | `void` | 同步 `isDesktopPip` |
 | `setCaptureMode` | `bool` | `void` | 设置页捕获快捷键时禁止动作 |
-| `minimize` | - | `bool` | 切换最小化/恢复，不抢焦点 |
+| `setWindowVisible` | `bool` | `void` | 同步窗口是否隐藏到托盘；隐藏时禁止改 alpha |
+| `minimize` | - | `bool` | 仅给设置页/托盘 UI 调用的最小化/恢复；热键路径原生直接执行 |
 | `suspendPassthrough` | `int ms` | `void` | 临时解除穿透 |
-| `getStatus` | - | `Map` | `{hookInstalled, enabled, pipMode, foreground, passthrough, lastError}` |
+| `getStatus` | - | `Map` | `{hookInstalled, enabled, pipMode, foreground, lastExternalForeground, windowVisible, passthrough, captureMode, lastError}` |
+| `subscribeStatus` | `bool` | `void` | 设置页打开时订阅状态，关闭时取消，避免高频推送 |
 | `dispose` | - | `void` | 退出清理 |
 
 Native → Dart（`invokeMethod`）：
 
 | 方法 | 参数 | 说明 |
 |---|---|---|
-| `onAction` | `{action: string}` | toggle/pause/play/back/minimize/unlock |
+| `onAction` | `{action: string}` | toggle/pause/play/back；minimize/unlock 由原生直接处理 |
 | `onSeek` | `{deltaSeconds: double}` | 短按前进 |
 | `onSpeedStart` | `{speed: double}` | 长按倍速开始 |
 | `onSpeedEnd` | - | 长按结束 |
 | `onCapture` | `{combo: string}` | 捕获到快捷键 |
-| `onCaptureCancelled` | - | Esc 取消 |
-| `onStatus` | `Map` | 钩子/前台/错误变化 |
+| `onCaptureCancelled` | - | Esc 取消 / 失焦自动取消 |
+| `onStatus` | `Map` | 仅在钩子状态、前台过滤、穿透、捕获模式等**显著变化**时发送 |
 | `onError` | `{message: string}` | 钩子安装失败等 |
+
+`onStatus` 不建议每次前台窗口切换都推；设置页打开时用 `subscribeStatus(true)` + `getStatus()`，关闭时 `subscribeStatus(false)`。
 
 线程规则：
 
@@ -495,15 +562,36 @@ Native → Dart（`invokeMethod`）：
 3. `PipControllerService.instance.init()`：
    - 读配置；
    - 创建 MethodChannel；
+   - **无条件向原生推送一次完整初始状态**：`enabled`、`pipMode=false`、`captureMode=false`、`windowVisible=true`、完整配置；
    - 若 `enabled`，`setEnabled(true)`；
    - 监听 `onAction` 等事件；
    - 注册 `WindowController` focus/blur 回调；
    - 同步 `pipMode`。
 
-退出：
+Hot Restart：
 
-- `WindowController.onClose()` 前调用 `PipControllerService.instance.dispose()`（或原生 `OnDestroy` 兜底），确保钩子和穿透清理。
-- `PlPlayerController.dispose()` 时调用 `endGlobalSpeedBoost()`，防止速度残留。
+- Flutter Debug 的 Hot Restart 会重建 Dart 但保留 C++ 窗口/原生状态；
+- 因此 `init()` 必须无条件重置 `captureMode=false`、`pipMode` 为当前值、`windowVisible` 为当前值，并重新下发配置；
+- 原生 `ResetDartState()` 清理上一次 Dart 运行可能留下的捕获态/临时解锁，但保留当前是否启用的设置；
+- 防止出现“Hot Restart 后钩子还在 captureMode / 窗口还带着 WS_EX_TRANSPARENT”的残留。
+
+退出/销毁顺序（必须严格遵守）：
+
+- 运行中关闭控制器：走 4.2 的**延迟卸载**（等 `suppressed_vks` 清空），避免粘键。
+- 应用退出：进程即将结束，可以直接 `Dispose()`，不必等待按键释放。
+
+1. `PipControllerService.dispose()`：`setEnabled(false)`、`setCaptureMode(false)`、`setWindowVisible(true)`（让原生清理穿透）；
+2. 原生 `PipController::Dispose()`：
+   - `enabled=false`；
+   - 在钩子线程卸载 `WH_KEYBOARD_LL` 和 `SetWinEventHook`；
+   - 移除 `WS_EX_TRANSPARENT`；
+   - 停止长按/解锁定时器；
+   - `PostThreadMessage(WM_QUIT)`，`join()` 钩子线程；
+   - 关闭 message-only 窗口；
+   - 释放 MethodChannel；
+3. `FlutterWindow::OnDestroy` 在销毁 `HWND`/engine 前调用 `PipController::Dispose()`；
+4. 钩子线程对平台线程**只用 `PostMessage`，绝不用 `SendMessage`**，避免销毁时 `join()` 死锁；
+5. `PlPlayerController.dispose()` 时调用 `endGlobalSpeedBoost()`，防止速度残留。
 
 ### 4.17 与现有 Flutter 快捷键的关系
 
@@ -611,13 +699,21 @@ config.ini                    // 旧控制器配置；可选导入
 11. 切换视频/退出 PiP/关闭控制器：速度恢复，不残留。
 12. 鼠标穿透：点击落到游戏；hover 不激活 PiliNara；解锁键 20s 后可点击；到期自动恢复；关闭控制器/退出 PiP/退出应用清除样式。
 13. 托盘：菜单开关与设置页同步；显示窗口/退出正常。
-14. 设置：捕获、Esc、Delete、空绑定、重复、恢复默认、导入旧配置、持久化。
+14. 设置捕获：Esc 取消；`Delete` 可作为绑定主键；Alt+Tab/失焦自动取消；清除按钮生效；空绑定、重复、恢复默认、导入旧配置、持久化。
 15. 生命周期：关闭到托盘、重新打开、退出、崩溃（进程被杀）后重启无残留样式/钩子。
 16. 多显示器/DPI：PiP 恢复尺寸/位置正常；穿透正常。
 17. 远程桌面/锁屏：钩子行为可接受；恢复后状态正确。
 18. 性能：钩子回调 <1ms；按键无输入延迟；空闲 CPU 无明显增加。
 19. 管理员权限游戏：记录 UIPI 限制行为。
 20. 与 Flutter 自带快捷键冲突：设置页警告；PiP+游戏前台时按配置吞键，不双重动作。
+21. **粘键**：按住 forward 时 Alt+Tab、关闭 PiP、切换前台、禁用控制器，松开后目标应用收不到“只 down 不 up”的残留键；长按倍速已结束。
+22. **自动连发**：按住 forward/toggle 超过 1 秒，动作只触发一次，长按定时器不被重复重置。
+23. **修饰键精确匹配**：`Ctrl+Left`、`Alt+Left`、`Win+Left`、`Shift+Left` 不触发后退；只有裸 `Left` 触发。
+24. **Hot Restart**：Debug Hot Restart 后 `captureMode=false`、无 `WS_EX_TRANSPARENT` 残留、配置重新下发、钩子仍可用。
+25. **隐藏 alpha**：隐藏到托盘（opacity=0）时失焦/前台变化不得让窗口突然显示；显示后穿透 alpha 正确。
+26. **最小化焦点链**：`SW_SHOWMINNOACTIVE` 最小化不改变前台游戏；恢复不激活；原本 topmost 的 PiP 恢复后仍 topmost。
+27. **旧控制器让位**：旧 `PiliNaraPiPController.exe` 正在运行时，内置控制器持有 `PiPControllerSingleton_v13` 并能让它退出；旧程序之后启动会自动退出。
+28. **状态订阅**：设置页打开才订阅 `onStatus`；关闭后不再高频推送；显示“上一个非 PiliNara 前台进程”。
 
 ### 8.3 回归
 
@@ -647,12 +743,18 @@ config.ini                    // 旧控制器配置；可选导入
 ### 风险
 
 - **低级钩子被 Windows 移除**：回调超时会被静默移除；用独立线程 + 快回调 + 状态心跳/重装。
+- **粘键**：按下吞了、松开因 gating 变化放行会让目标应用卡键；用 `suppressed_vks` 保证对称吞键，keyup 无条件结束长按。
+- **自动连发/注入键**：必须识别 active action 与 `LLKHF_INJECTED`，否则会重复触发或与宏工具互相干扰。
+- **前台查询阻塞钩子**：钩子回调里禁止 `OpenProcess`/`QueryFullProcessImageNameW`；用 `SetWinEventHook` 缓存，钩子只读原子布尔值。
 - **杀软误报**：即使不注入，全局键盘钩子仍可能触发启发式；签名 + 说明 + 默认关闭可缓解。
-- **`WS_EX_LAYERED` 与窗口 opacity 冲突**：只移除 `WS_EX_TRANSPARENT`，保留 layered；重点回归隐藏到托盘/恢复。
+- **`WS_EX_LAYERED` 与窗口 opacity 冲突**：隐藏到托盘时不要改 alpha；只移除 `WS_EX_TRANSPARENT`，保留 layered；用 `SWP_FRAMECHANGED` 刷新命中测试；重点回归隐藏/显示/失焦。
+- **`SW_MINIMIZE` 扰动前台链**：改用 `SW_SHOWMINNOACTIVE`；恢复用 `SW_SHOWNOACTIVATE`；不 `SetForegroundWindow`。
+- **捕获模式卡死**：Alt+Tab/失焦自动退出；Hot Restart 强制重置 `captureMode=false`。
 - **UIPI/管理员游戏**：非管理员进程可能无法拦截管理员前台应用的按键；文档说明。
-- **双控制器**：旧外部控制器如果还在运行，会双钩子；用命名 mutex/停止分发。
+- **双控制器**：旧外部控制器已编译的二进制只认 `PiPControllerSingleton_v13`；必须复用该名字，不能新造 mutex 名。
 - **Flutter 主线程卡顿**：钩子独立线程规避；Dart 动作可能延迟，但不会丢键。
 - **焦点/激活**：任何恢复路径都禁止 `SetForegroundWindow`；测试独占全屏游戏。
+- **销毁死锁**：钩子线程对平台线程只用 `PostMessage`；`Dispose` 先卸载钩子/停线程/清样式，再销毁 channel/HWND。
 - **配置损坏**：clamp + 默认回退；导入旧配置时预览。
 
 ### 开放问题（需要评审拍板）
@@ -661,10 +763,19 @@ config.ini                    // 旧控制器配置；可选导入
 2. 快捷键只在桌面 PiP 生效，还是也在应用内小窗/后台迷你播放器生效？建议只桌面 PiP，保持现有语义。
 3. `foregroundProcess` 默认空（不限制）还是 `pilinara.exe`？建议空；PiliNara 自己是前台时本来就会放行。
 4. 托盘是否支持 checkbox？若 `tray_manager` 不支持，用动态 label。
-5. 是否保留旧外部控制器作为旧版本兼容？建议保留仓库、停止随包分发。
+5. 是否保留旧外部控制器作为旧版本兼容？建议保留仓库、停止随包分发；内置启用时用旧 mutex 让旧进程退出。
 6. 是否需要媒体键/鼠标侧键？当前不支持；可作为后续。
-7. 是否在设置页显示“当前前台进程”实时状态？建议显示，便于排查过滤规则。
+7. 设置页状态显示“上一个非 PiliNara 前台进程”是否足够？已按此设计；如需要完整历史可另加。
 8. 是否需要“暂停时自动释放音频焦点”？现有 `pause()` 已处理，保持。
+
+已拍板的边界：
+
+- 捕获态 Esc 取消，`Delete` 可作为绑定主键；清除用按钮/非捕获态 Delete。
+- `back` 只 keydown 立即后退，不支持长按。
+- `minimize` 由原生直接执行，不走 Dart 往返。
+- 前台过滤豁免只限“已最小化时的恢复”。
+- `[` 在 20 秒内再次按下会重置为 20 秒。
+- 最小化用 `SW_SHOWMINNOACTIVE`，恢复用 `SW_SHOWNOACTIVATE`，不抢焦点。
 
 ---
 
