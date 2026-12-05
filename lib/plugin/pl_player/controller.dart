@@ -1334,7 +1334,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _consumeLongPause() {
     final pausedAt = _pausedAt;
     _pausedAt = null;
-    if (pausedAt == null || isLive || isFileSource) {
+    if (pausedAt == null || isLive || isFileSource || playerStatus.isCompleted) {
       return false;
     }
     return DateTime.now().difference(pausedAt) >= _longPauseRefreshThreshold;
