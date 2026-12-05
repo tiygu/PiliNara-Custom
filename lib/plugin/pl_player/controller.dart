@@ -232,19 +232,24 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 自动恢复需要重初始化的回调（视频→playerInit，直播→queryLiveUrl）
   PlayerInitCallback? onNeedsPlayerInit;
 
-  /// 长时间暂停后恢复时，重新获取播放地址的回调（视频页注入）。
-  /// B 站取流链接带 deadline，长时间暂停后会过期；此时只重开旧 Media
-  /// 仍然会 403/卡住，必须重新请求一批 URL。
+  /// 需要重新获取播放地址时的回调（视频页注入）。
+  /// B 站取流链接带 deadline；过期后只重开旧 Media 仍然会 403/卡住，
+  /// 必须重新请求一批 URL。
   PlayerInitCallback? onNeedRefreshSource;
 
-  /// 暂停开始时间，用于判断是否需要刷新过期的播放地址。
-  DateTime? _pausedAt;
+  /// 当前 Media 的取流 deadline。播放/恢复前如果接近过期，直接刷新，
+  /// 不再依赖“暂停了多久”这种猜测。
+  DateTime? _sourceDeadline;
 
-  /// 防止刷新播放地址时被 stream.playing 再次触发。
+  /// 防止刷新播放地址时被播放状态事件再次触发。
   bool _refreshingSource = false;
 
-  /// 暂停超过该时长后，恢复播放时重新取流。
-  static const _longPauseRefreshThreshold = Duration(minutes: 10);
+  /// 播放健康检查：播放中定期采样进度，真正卡住时才刷新。
+  Timer? _playbackHealthTimer;
+  Duration? _lastHealthPosition;
+  DateTime? _lastHealthProgressAt;
+  static const _healthCheckInterval = Duration(seconds: 5);
+  static const _stallThreshold = Duration(seconds: 15);
 
   /// 镜像
   late final RxBool flipX = false.obs;
@@ -1046,6 +1051,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }) async {
     try {
       _processing = true;
+      _stopPlaybackHealthMonitor();
       // 换视频/换P：结束长按及倍速锁定，恢复长按前速度。
       // 必须先于临时配置重置执行，否则 lastPlaybackSpeed 会被先行覆盖
       await releaseSpeedLock();
@@ -1077,7 +1083,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       this.width = width;
       this.height = height;
       this.dataSource = dataSource;
-      _pausedAt = null;
+      _sourceDeadline = isLive ? null : _parseSourceDeadline(dataSource);
       _autoPlay = autoplay;
       // 初始化数据加载状态
       dataStatus.value = DataStatus.loading;
@@ -1125,7 +1131,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         return;
       }
 
-      _pausedAt = null;
       updateDuration(duration ?? _videoPlayerController!.state.duration);
       position.value = buffered.value = seekTo?.inSeconds ?? 0;
 
@@ -1331,32 +1336,104 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     applyVideoPictureParameters(player);
   }
 
-  bool _consumeLongPause() {
-    final pausedAt = _pausedAt;
-    _pausedAt = null;
-    if (pausedAt == null || isLive || isFileSource || playerStatus.isCompleted) {
-      return false;
+  static final _deadlineRegex = RegExp(r'[?&]deadline=(\d+)');
+  static final _hdntsExpRegex = RegExp(r'[?&]hdnts=[^&]*?\bexp=(\d+)');
+
+  DateTime? _parseDeadline(String? source) {
+    if (source == null || source.isEmpty) return null;
+    DateTime? earliest;
+    for (final regex in [_deadlineRegex, _hdntsExpRegex]) {
+      for (final match in regex.allMatches(source)) {
+        final seconds = int.tryParse(match.group(1)!);
+        if (seconds == null) continue;
+        final deadline = DateTime.fromMillisecondsSinceEpoch(
+          seconds * 1000,
+          isUtc: true,
+        );
+        if (earliest == null || deadline.isBefore(earliest)) {
+          earliest = deadline;
+        }
+      }
     }
-    return DateTime.now().difference(pausedAt) >= _longPauseRefreshThreshold;
+    return earliest;
   }
 
-  void _handlePlayingChangedForRefresh(bool playing) {
-    if (playing) {
-      if (_consumeLongPause()) {
+  DateTime? _parseSourceDeadline(DataSource source) {
+    final deadlines = [
+      _parseDeadline(source.videoSource),
+      _parseDeadline(source.audioSource),
+    ].whereType<DateTime>();
+    if (deadlines.isEmpty) return null;
+    return deadlines.reduce((a, b) => a.isBefore(b) ? a : b);
+  }
+
+  bool get _isSourceNearExpiry {
+    if (isLive || isFileSource) return false;
+    final deadline = _sourceDeadline;
+    if (deadline == null) return false;
+    return DateTime.now()
+        .toUtc()
+        .add(const Duration(minutes: 2))
+        .isAfter(deadline);
+  }
+
+  void _startPlaybackHealthMonitor() {
+    if (isLive || isFileSource) return;
+    _playbackHealthTimer?.cancel();
+    _lastHealthPosition = _videoPlayerController?.state.position;
+    _lastHealthProgressAt = DateTime.now();
+    _playbackHealthTimer = Timer.periodic(_healthCheckInterval, (_) {
+      if (!playerStatus.isPlaying || playerStatus.isCompleted) {
+        _stopPlaybackHealthMonitor();
+        return;
+      }
+      if (_refreshingSource || dataStatus.value != DataStatus.loaded) {
+        _lastHealthPosition = _videoPlayerController?.state.position;
+        _lastHealthProgressAt = DateTime.now();
+        return;
+      }
+
+      final position = _videoPlayerController?.state.position;
+      final lastPosition = _lastHealthPosition;
+      if (position == null || lastPosition == null || isSeeking.value) {
+        _lastHealthPosition = position;
+        _lastHealthProgressAt = DateTime.now();
+        return;
+      }
+
+      final delta = position - lastPosition;
+      // 正常前进、seek（前后跳）都算健康，重置计时。
+      if (delta >= const Duration(milliseconds: 500) || delta.isNegative) {
+        _lastHealthPosition = position;
+        _lastHealthProgressAt = DateTime.now();
+        return;
+      }
+
+      final stalledFor = DateTime.now().difference(
+        _lastHealthProgressAt ?? DateTime.now(),
+      );
+      if (stalledFor >= _stallThreshold) {
+        _stopPlaybackHealthMonitor();
         final future = refreshPlayer();
         if (future != null) {
           unawaited(future);
         }
       }
-    } else {
-      _pausedAt ??= DateTime.now();
-    }
+    });
+  }
+
+  void _stopPlaybackHealthMonitor() {
+    _playbackHealthTimer?.cancel();
+    _playbackHealthTimer = null;
+    _lastHealthPosition = null;
+    _lastHealthProgressAt = null;
   }
 
   Future<void>? refreshPlayer() {
     if (dataSource is FileSource) {
       return null;
     }
+    _stopPlaybackHealthMonitor();
     if (_refreshingSource) {
       return null;
     }
@@ -1446,8 +1523,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _subscriptions = [
       /// playing
       stream.playing.listen((bool playing) {
-        _handlePlayingChangedForRefresh(playing);
         if (playing) {
+          // 外部 mpv 恢复不会走 play()，这里也检查一次 deadline；
+          // URL 已过期时直接刷新，避免先卡 15 秒再恢复。
+          if (!_refreshingSource && _isSourceNearExpiry) {
+            final future = refreshPlayer();
+            if (future != null) {
+              unawaited(future);
+            }
+          } else {
+            _startPlaybackHealthMonitor();
+          }
           playerStatus = .playing;
           _stopWakeLockTimer();
           _updatePlaybackState();
@@ -1462,6 +1548,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
             }
           }
         } else {
+          _stopPlaybackHealthMonitor();
           playerStatus = .paused;
           _startWakeLockTimer();
           _disableAutoEnterPip();
@@ -1481,6 +1568,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       ///completed
       stream.completed.listen((bool completed) {
         if (completed) {
+          _stopPlaybackHealthMonitor();
           playerStatus = .completed;
           _startWakeLockTimer();
 
@@ -1597,6 +1685,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 移除事件监听
   void _removeListeners() {
+    _stopPlaybackHealthMonitor();
     _subscriptions?.forEach((e) => e.cancel());
     _subscriptions?.clear();
     _subscriptions = null;
@@ -1678,21 +1767,19 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     // repeat为true，将从头播放
     if (repeat) {
-      _pausedAt = null;
       await seekTo(Duration.zero);
-    } else {
-      // 长时间暂停后 B 站取流链接可能已经过期，先重新取流再恢复。
-      // 外部（注入 DLL/mpv）恢复不会走 play()，所以 stream.playing 里还有一层兜底。
-      if (_consumeLongPause()) {
-        final future = refreshPlayer();
-        if (future != null) {
-          await future;
-          // 刷新失败时仍尝试恢复旧流，避免用户点了播放却完全没有反应。
-          if (!(_videoPlayerController?.state.playing ?? false)) {
-            await _rawPlay();
-          }
-          return;
+    }
+    // URL 临近/超过 deadline 时直接刷新；否则正常播放，
+    // 由播放健康检查在真正卡住时兜底，不再依赖“暂停了多久”。
+    if (_isSourceNearExpiry) {
+      final future = refreshPlayer();
+      if (future != null) {
+        await future;
+        // 刷新失败时仍尝试恢复旧流，避免用户点了播放却完全没有反应。
+        if (!(_videoPlayerController?.state.playing ?? false)) {
+          await _rawPlay();
         }
+        return;
       }
     }
 
@@ -1701,7 +1788,6 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
-    _pausedAt ??= DateTime.now();
     await _videoPlayerController?.pause();
     playerStatus = .paused;
 

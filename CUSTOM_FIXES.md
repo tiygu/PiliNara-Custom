@@ -8,9 +8,10 @@
 
 **问题**：B 站取流 URL 带 `deadline`/签名，暂停后 mpv 不再拉流，长时间后链接过期或 CDN 断链；恢复时仍使用旧 URL，`refreshPlayer()` 只是重新打开同一个 `Media`，所以自动重试也无效，只能手动换 CDN/重载。
 
-**修复**：
+**修复（事件驱动，不使用固定暂停阈值）**：
 - `lib/plugin/pl_player/controller.dart`
-  - 记录暂停时间；暂停超过 10 分钟后，在 `play()` 或 `stream.playing` 恢复事件中重新获取播放地址。
+  - 从当前 `videoSource`/`audioSource` 解析 B 站 URL 的 `deadline`（也兼容 `hdnts=exp=`）；播放/恢复前如果距离过期不足 2 分钟，直接重新取流。
+  - 播放中每 5 秒采样一次进度；连续 15 秒没有前进（且不在 seek/加载中）才认为真正卡住，触发刷新。这样暂停 10 分钟还是 2 小时都不影响判断。
   - `refreshPlayer()` 优先调用视频页注入的 `onNeedRefreshSource`，重新走 `queryVideoUrl(fromReset: true)`，而不是复用旧 `Media`。
 - `lib/pages/video/controller.dart`
   - 注入 `onNeedRefreshSource`：保存当前 `playedTime`，清空 `defaultST`，重新取流后由 `playerInit` 恢复进度。
@@ -54,7 +55,7 @@
 
 ## 验证清单
 
-1. **长时间暂停恢复**：播放视频 → 暂停 10 分钟以上 → 恢复。预期会短暂重载并回到原进度，而不是一直缓冲/卡住。测试时可临时把 `PlPlayerController._longPauseRefreshThreshold` 改成 10 秒。
+1. **长时间暂停恢复**：播放视频 → 暂停到 URL 接近/超过 `deadline`（或暂停 10 分钟以上模拟 CDN 断链）→ 恢复。预期：URL 未过期时直接继续；已过期或播放 15 秒无进度时自动重新取流并回到原进度。调试时可临时把 `PlPlayerController._stallThreshold` 改成 5 秒。
 2. **窗口恢复**：关闭窗口到托盘，或在全屏游戏前台时从托盘/快捷方式唤起。预期窗口不再“可见但透明”，托盘单击一次即可恢复。
 3. **更新提示**：安装本仓库的 `2.2.0` 构建后启动，预期不再提示更新到 2.2.0。手动“检查更新”应提示已是最新版本（或至少不再弹 2.2.0 更新框）。
 

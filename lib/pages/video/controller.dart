@@ -516,7 +516,7 @@ class VideoDetailController extends GetxController
       playedTime = plPlayerController.videoPlayerController?.state.position;
       await playerInit();
     };
-    plPlayerController.onNeedRefreshSource = _reloadSourceAfterLongPause;
+    plPlayerController.onNeedRefreshSource = _reloadSource;
 
     // 开启新视频时，如果存在前代播放器的应用内小窗，则按播放上下文决定是否重置旧状态
     // 避免不同视频/分P之间 SponsorBlock 片段状态污染，同时保留同上下文无缝恢复能力
@@ -980,8 +980,8 @@ class VideoDetailController extends GetxController
     return null;
   }
 
-  /// 长时间暂停后重新取流；由 PlPlayerController 在恢复播放时调用。
-  Future<void> _reloadSourceAfterLongPause() async {
+  /// 重新取流并恢复当前进度；由 PlPlayerController 在 URL 过期或播放卡住时调用。
+  Future<void> _reloadSource() async {
     if (isClosed) return;
     // 记录当前位置；重新取流后 playerInit 会用 playedTime 恢复进度。
     playedTime = plPlayerController.videoPlayerController?.state.position;
@@ -1004,7 +1004,7 @@ class VideoDetailController extends GetxController
       plPlayerController = PlPlayerController.ensureInstance();
     }
     // ensureInstance 可能换了一个新实例，回调需要重新挂到当前实例上。
-    plPlayerController.onNeedRefreshSource = _reloadSourceAfterLongPause;
+    plPlayerController.onNeedRefreshSource = _reloadSource;
     if (isFileSource) {
       await _loadLocalPlaybackMeta();
     }
