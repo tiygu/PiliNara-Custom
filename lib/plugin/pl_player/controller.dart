@@ -232,6 +232,20 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 自动恢复需要重初始化的回调（视频→playerInit，直播→queryLiveUrl）
   PlayerInitCallback? onNeedsPlayerInit;
 
+  /// 长时间暂停后恢复时，重新获取播放地址的回调（视频页注入）。
+  /// B 站取流链接带 deadline，长时间暂停后会过期；此时只重开旧 Media
+  /// 仍然会 403/卡住，必须重新请求一批 URL。
+  PlayerInitCallback? onNeedRefreshSource;
+
+  /// 暂停开始时间，用于判断是否需要刷新过期的播放地址。
+  DateTime? _pausedAt;
+
+  /// 防止刷新播放地址时被 stream.playing 再次触发。
+  bool _refreshingSource = false;
+
+  /// 暂停超过该时长后，恢复播放时重新取流。
+  static const _longPauseRefreshThreshold = Duration(minutes: 30);
+
   /// 镜像
   late final RxBool flipX = false.obs;
 
@@ -1063,6 +1077,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       this.width = width;
       this.height = height;
       this.dataSource = dataSource;
+      _pausedAt = null;
       _autoPlay = autoplay;
       // 初始化数据加载状态
       dataStatus.value = DataStatus.loading;
@@ -1110,6 +1125,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         return;
       }
 
+      _pausedAt = null;
       updateDuration(duration ?? _videoPlayerController!.state.duration);
       position.value = buffered.value = seekTo?.inSeconds ?? 0;
 
@@ -1315,9 +1331,51 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     applyVideoPictureParameters(player);
   }
 
+  bool _consumeLongPause() {
+    final pausedAt = _pausedAt;
+    _pausedAt = null;
+    if (pausedAt == null || isLive || isFileSource) {
+      return false;
+    }
+    return DateTime.now().difference(pausedAt) >= _longPauseRefreshThreshold;
+  }
+
+  void _handlePlayingChangedForRefresh(bool playing) {
+    if (playing) {
+      if (_consumeLongPause()) {
+        final future = refreshPlayer();
+        if (future != null) {
+          unawaited(future);
+        }
+      }
+    } else {
+      _pausedAt ??= DateTime.now();
+    }
+  }
+
   Future<void>? refreshPlayer() {
     if (dataSource is FileSource) {
       return null;
+    }
+    if (_refreshingSource) {
+      return null;
+    }
+    // 视频页注入了重新取流回调时，优先重新请求播放地址。
+    // 旧实现只是 open 当前 Media，URL 过期/403 时会一直重试同一个死链。
+    final refresh = onNeedRefreshSource;
+    if (!isLive && refresh != null) {
+      _refreshingSource = true;
+      return Future<void>(() async {
+        try {
+          await refresh();
+        } catch (e, s) {
+          if (kDebugMode) {
+            debugPrint('refresh source failed: $e\n$s');
+          }
+        } finally {
+          _refreshingSource = false;
+        }
+      });
     }
     if (_videoPlayerController case final ctr? when (ctr.current.isNotEmpty)) {
       var media = ctr.current.last;
@@ -1388,6 +1446,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _subscriptions = [
       /// playing
       stream.playing.listen((bool playing) {
+        _handlePlayingChangedForRefresh(playing);
         if (playing) {
           playerStatus = .playing;
           _stopWakeLockTimer();
@@ -1619,7 +1678,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     }
     // repeat为true，将从头播放
     if (repeat) {
+      _pausedAt = null;
       await seekTo(Duration.zero);
+    } else {
+      // 长时间暂停后 B 站取流链接可能已经过期，先重新取流再恢复。
+      // 外部（注入 DLL/mpv）恢复不会走 play()，所以 stream.playing 里还有一层兜底。
+      if (_consumeLongPause()) {
+        final future = refreshPlayer();
+        if (future != null) {
+          await future;
+          return;
+        }
+      }
     }
 
     await _rawPlay();
@@ -1627,6 +1697,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// 暂停播放
   Future<void> pause({bool notify = true, bool isInterrupt = false}) async {
+    _pausedAt ??= DateTime.now();
     await _videoPlayerController?.pause();
     playerStatus = .paused;
 

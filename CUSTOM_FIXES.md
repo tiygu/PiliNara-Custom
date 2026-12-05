@@ -1,0 +1,60 @@
+# PiliNara-Custom
+
+这是基于 [Starfallan/PiliNara](https://github.com/Starfallan/PiliNara)（GPL-3.0）的非 fork 自定义构建，保留完整 Git 历史，用于验证和分发以下修复。
+
+## 已应用的修复
+
+### 1. 画中画长时间暂停后恢复卡住
+
+**问题**：B 站取流 URL 带 `deadline`/签名，暂停后 mpv 不再拉流，长时间后链接过期或 CDN 断链；恢复时仍使用旧 URL，`refreshPlayer()` 只是重新打开同一个 `Media`，所以自动重试也无效，只能手动换 CDN/重载。
+
+**修复**：
+- `lib/plugin/pl_player/controller.dart`
+  - 记录暂停时间；暂停超过 30 分钟后，在 `play()` 或 `stream.playing` 恢复事件中重新获取播放地址。
+  - `refreshPlayer()` 优先调用视频页注入的 `onNeedRefreshSource`，重新走 `queryVideoUrl(fromReset: true)`，而不是复用旧 `Media`。
+- `lib/pages/video/controller.dart`
+  - 注入 `onNeedRefreshSource`：保存当前 `playedTime`，清空 `defaultST`，重新取流后由 `playerInit` 恢复进度。
+
+### 2. 启动/托盘恢复后窗口不可见
+
+**问题**：Windows 上 `_hide()` 会把窗口 opacity 设为 0 以规避白屏闪烁；`show()` 只调用 `focus()` + `show()`，透明度依赖 `WindowFocusedEvent` 恢复。当前台是独占全屏游戏时焦点事件可能丢失，窗口可见但完全透明，托盘/任务栏存在却看不到。
+
+**修复**：
+- `lib/utils/desktop/window_controller.dart`
+  - `show()` 显式 `_setOpacityOnWindows(1.0)`，并改为先 `show()` 再 `focus()`。
+- `lib/main.dart`
+  - 启动时先设置 `opacity = 1.0` 再显示。
+- `lib/utils/app_scheme.dart`
+  - `_desktopRoutePush` 改走 `WindowController.instance.show()`，复用同一套恢复逻辑。
+
+### 3. 已是最新版仍提示更新
+
+**问题**：`update.dart` 只比较 `BuildConfig.buildTime` 和 GitHub Release 的 `created_at`；2.2.0 的 tag 在 Windows/Android 构建之后才创建（Linux CI 修复），导致 `buildTime < created_at`，官方 2.2.0 用户必然误报更新（上游 issue #475）。
+
+**修复**：
+- `lib/utils/update.dart`
+  - 先比较 Release `tag_name` 与 `BuildConfig.versionName`，同版本直接视为最新；再回退到 buildTime 比较。
+  - 兼容 Android 的 `2.2.0-<commit>` 形式，不把 `2.2.0-beta1` 误判为 `2.2.0`。
+
+### 4. 更新检查指向本仓库
+
+- `lib/http/api.dart`：`latestApp` 指向 `tiygu/PiliNara-Custom` 的 Releases。
+- `lib/common/constants.dart`：`sourceCodeUrl` 指向本仓库，保留原始仓库 URL 作为来源说明。
+
+## GitHub Actions
+
+工作流保留在上游的 `.github/workflows/` 中：
+
+- **Build for Windows x64**：手动触发，产出 `Windows-file-x64-release`（便携 zip）和 `Windows-setup-x64-release`（安装包）。
+- `tag` 留空只上传 artifact；填写 tag 会创建 GitHub Release。
+- **Build** 工作流也可以手动勾选 `Build Win-x64`（默认不勾选，Android 默认勾选）。
+
+## 构建说明
+
+本地构建需要 Flutter 3.47.9 + Visual Studio 2022 C++/Windows SDK；GitHub Actions 会自动准备这些环境，不需要本机安装 Flutter。
+
+## 来源与许可
+
+- 原始项目：https://github.com/Starfallan/PiliNara
+- 上游：https://github.com/bggRGjQaUbCoE/PiliPlus
+- 许可证：GPL-3.0，分发修改版请遵守 GPL。

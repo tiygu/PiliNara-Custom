@@ -516,6 +516,18 @@ class VideoDetailController extends GetxController
       playedTime = plPlayerController.videoPlayerController?.state.position;
       await playerInit();
     };
+    plPlayerController.onNeedRefreshSource = () async {
+      if (isClosed) return;
+      // 记录当前位置；重新取流后 playerInit 会用 playedTime 恢复进度。
+      playedTime = plPlayerController.videoPlayerController?.state.position;
+      defaultST = null;
+      _autoPlay.value = true;
+      // 如果恰好有别的取流请求在跑，等它结束后再重试一次。
+      if (isQuerying) {
+        await Future<void>.delayed(const Duration(seconds: 1));
+      }
+      await queryVideoUrl(fromReset: true);
+    };
 
     // 开启新视频时，如果存在前代播放器的应用内小窗，则按播放上下文决定是否重置旧状态
     // 避免不同视频/分P之间 SponsorBlock 片段状态污染，同时保留同上下文无缝恢复能力
@@ -1815,6 +1827,7 @@ class VideoDetailController extends GetxController
   @override
   void onClose() {
     plPlayerController.onNeedsPlayerInit = null;
+    plPlayerController.onNeedRefreshSource = null;
     if (isEnteringPip) {
       // 正在进入小窗，保留资源
       return;

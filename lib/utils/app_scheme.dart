@@ -52,9 +52,9 @@ abstract final class PiliScheme {
   }
 
   static Future<bool> _desktopRoutePush(Uri uri) {
-    WindowController.instance.window
-      ?..show()
-      ..focus();
+    // 走 WindowController，确保从托盘/后台隐藏状态恢复时也会把
+    // Windows 上被 hide() 置 0 的 opacity 恢复，而不是只 show/focus。
+    WindowController.instance.show();
     return routePush(uri);
   }
 

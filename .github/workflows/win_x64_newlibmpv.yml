@@ -1,5 +1,8 @@
 name: Build for Windows x64 With NewLibmpv
 
+permissions:
+  contents: write
+
 on:
   workflow_call:
     inputs:
@@ -9,6 +12,12 @@ on:
         default: ""
         type: string
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "tag（留空只上传 artifact；填写则创建 GitHub Release）"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   build-windows-app:

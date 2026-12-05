@@ -47,13 +47,22 @@ abstract final class Update {
         }
         return;
       }
+      final String latestTag = '${data['tag_name'] ?? ''}';
       final int latest =
           DateTime.parse(data['created_at']).millisecondsSinceEpoch ~/ 1000;
-      if (BuildConfig.buildTime >= latest) {
+      // 先比较版本号/标签，再比较构建时间。
+      // GitHub Release 的 created_at 可能晚于各平台资产的构建时间
+      //（例如 2.2.0 的 Linux CI 修复提交在 Windows/Android 构建之后才打 tag），
+      // 只比较 buildTime 会让“已安装最新版”的用户一直收到更新提示。
+      if (_isSameRelease(latestTag, BuildConfig.versionName)) {
         if (!isAuto) {
           SmartDialog.showToast('已是最新版本');
         }
-      } else if (isAuto && Pref.skipVersion == data['tag_name']) {
+      } else if (BuildConfig.buildTime >= latest) {
+        if (!isAuto) {
+          SmartDialog.showToast('已是最新版本');
+        }
+      } else if (isAuto && Pref.skipVersion == latestTag) {
         // 用户已选择跳过此版本，静默忽略
       } else {
         Map<String, dynamic>? bestAsset;
@@ -143,6 +152,23 @@ abstract final class Update {
     } catch (e) {
       if (kDebugMode) debugPrint('failed to check update: $e');
     }
+  }
+
+  /// GitHub Release tag 与当前构建版本是否属于同一版本。
+  ///
+  /// 兼容 Android 的 `2.2.0-<commit>` 形式；稳定版则是 `2.2.0`。
+  /// 不把 `2.2.0-beta1` 当成 `2.2.0`，避免测试版误判为已是最新。
+  static bool _isSameRelease(String tag, String versionName) {
+    var normalized = tag.trim();
+    if (normalized.startsWith('v')) {
+      normalized = normalized.substring(1);
+    }
+    if (normalized.isEmpty) return false;
+    if (versionName == normalized) return true;
+    if (versionName.startsWith('$normalized+')) return true;
+    if (!versionName.startsWith('$normalized-')) return false;
+    final suffix = versionName.substring(normalized.length + 1);
+    return RegExp(r'^[0-9a-f]{7,40}$').hasMatch(suffix);
   }
 
   // 下载适用于当前系统的安装包

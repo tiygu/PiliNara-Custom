@@ -161,16 +161,26 @@ class WindowController {
   }
 
   void show() {
+    // _hide() 在 Windows 上会把窗口 opacity 设为 0（规避白屏闪烁）。
+    // 这里必须显式恢复，不能只依赖 WindowFocusedEvent：当前台是独占全屏
+    // 游戏时 SetForegroundWindow 可能失败，窗口会可见但完全透明。
+    _setOpacityOnWindows(1.0);
     _window
-      ?..focus()
-      ..show();
+      ?..show()
+      ..focus();
     _playIfNeeded();
   }
 
   void toggleVisibility() {
     final window = _window;
     if (window == null) return;
-    window.isVisible ? _hide() : show();
+    // 窗口可能处于“可见但 opacity=0”的异常状态；此时应直接 show()
+    // 恢复透明度，而不是再 hide() 一次。
+    if (window.isVisible && _opacity != 0.0) {
+      _hide();
+    } else {
+      show();
+    }
   }
 
   void dispose() {

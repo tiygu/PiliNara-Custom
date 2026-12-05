@@ -421,9 +421,9 @@ abstract final class Api {
   // 黑名单
   static const String blackList = '/x/relation/blacks';
 
-  // github 获取最新版
+  // github 获取最新版（自定义仓库，保留上游 Starfallan/PiliNara 作为来源）
   static const String latestApp =
-      'https://api.github.com/repos/Starfallan/PiliNara/releases';
+      'https://api.github.com/repos/tiygu/PiliNara-Custom/releases';
 
   // 多少人在看
   // https://api.bilibili.com/x/player/online/total?aid=913663681&cid=1203559746&bvid=BV1MM4y1s7NZ&ts=56427838
