@@ -79,13 +79,11 @@ PipController::PipController(HWND main_window,
       main_pid_(GetCurrentProcessId()),
       instance_(GetModuleHandleW(nullptr)) {
   auto config = std::make_shared<HotkeyConfig>();
-  config->bindings[kToggle] = {0, VK_OEM_3};
-  config->bindings[kPause] = {0, 0};
-  config->bindings[kPlay] = {0, 0};
-  config->bindings[kBack] = {0, VK_LEFT};
-  config->bindings[kForward] = {0, VK_RIGHT};
-  config->bindings[kMinimize] = {0, VK_OEM_6};
-  config->bindings[kUnlock] = {0, VK_OEM_4};
+  config->bindings[kToggle].vk = VK_OEM_3;
+  config->bindings[kBack].vk = VK_LEFT;
+  config->bindings[kForward].vk = VK_RIGHT;
+  config->bindings[kMinimize].vk = VK_OEM_6;
+  config->bindings[kUnlock].vk = VK_OEM_4;
   StoreHotkeyConfig(std::move(config));
 
   channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
@@ -800,8 +798,9 @@ void PipController::Configure(const flutter::EncodableMap& config) {
           int vk = 0;
           if (GetInt(FindMapValue(*item, "mods"), &modifiers) &&
               GetInt(FindMapValue(*item, "vk"), &vk)) {
-            next->bindings[i] = {static_cast<UINT>(std::max(0, modifiers)),
-                                 static_cast<UINT>(std::max(0, vk))};
+            next->bindings[i].mods =
+                static_cast<UINT>(std::max(0, modifiers));
+            next->bindings[i].vk = static_cast<UINT>(std::max(0, vk));
           }
         }
       }
