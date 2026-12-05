@@ -971,8 +971,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     playRepeat = Pref.playRepeat;
     cacheVideoQa = PlatformUtils.isMobile ? null : Pref.defaultVideoQa;
     cacheAudioQa = Pref.defaultAudioQa;
+    final hadGlobalSpeedBoost = _speedBeforeGlobalBoost != null;
     _resetGlobalSpeedBoost();
-    if (_playbackSpeed.value != playSpeedDefault) {
+    if (hadGlobalSpeedBoost || _playbackSpeed.value != playSpeedDefault) {
       unawaited(setPlaybackSpeed(playSpeedDefault));
     }
 
@@ -1832,9 +1833,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     _speedBeforeGlobalBoost = null;
     _lastPlaybackSpeedBeforeGlobalBoost = null;
     if (_playerCount == 0 || _videoPlayerController == null) return;
-    if (playbackSpeed != before) {
-      await setPlaybackSpeed(before);
-    }
+    await setPlaybackSpeed(before);
     if (last != null) {
       lastPlaybackSpeed = last;
     }
