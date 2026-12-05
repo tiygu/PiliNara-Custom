@@ -10,7 +10,7 @@
 
 **修复**：
 - `lib/plugin/pl_player/controller.dart`
-  - 记录暂停时间；暂停超过 30 分钟后，在 `play()` 或 `stream.playing` 恢复事件中重新获取播放地址。
+  - 记录暂停时间；暂停超过 10 分钟后，在 `play()` 或 `stream.playing` 恢复事件中重新获取播放地址。
   - `refreshPlayer()` 优先调用视频页注入的 `onNeedRefreshSource`，重新走 `queryVideoUrl(fromReset: true)`，而不是复用旧 `Media`。
 - `lib/pages/video/controller.dart`
   - 注入 `onNeedRefreshSource`：保存当前 `playedTime`，清空 `defaultST`，重新取流后由 `playerInit` 恢复进度。

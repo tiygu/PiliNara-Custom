@@ -156,7 +156,11 @@ abstract final class Update {
 
   /// GitHub Release tag 与当前构建版本是否属于同一版本。
   ///
-  /// 兼容 Android 的 `2.2.0-<commit>` 形式；稳定版则是 `2.2.0`。
+  /// 兼容：
+  /// - Windows/Linux 稳定版：versionName = 2.2.0
+  /// - Android：versionName = 2.2.0-<commit>
+  /// - 自定义 Release：tag = 2.2.0-custom.1
+  ///
   /// 不把 `2.2.0-beta1` 当成 `2.2.0`，避免测试版误判为已是最新。
   static bool _isSameRelease(String tag, String versionName) {
     var normalized = tag.trim();
@@ -164,11 +168,16 @@ abstract final class Update {
       normalized = normalized.substring(1);
     }
     if (normalized.isEmpty) return false;
-    if (versionName == normalized) return true;
-    if (versionName.startsWith('$normalized+')) return true;
-    if (!versionName.startsWith('$normalized-')) return false;
-    final suffix = versionName.substring(normalized.length + 1);
-    return RegExp(r'^[0-9a-f]{7,40}$').hasMatch(suffix);
+
+    final versionMatch = RegExp(
+      r'^(\d+\.\d+\.\d+)(?:-([0-9a-f]{7,40}))?$',
+    ).firstMatch(versionName);
+    final baseVersion = versionMatch?.group(1) ?? versionName;
+
+    if (normalized == baseVersion) return true;
+    // 本仓库自定义 Release 的 tag，例如 2.2.0-custom.1。
+    if (normalized.startsWith('$baseVersion-custom')) return true;
+    return false;
   }
 
   // 下载适用于当前系统的安装包

@@ -244,7 +244,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   bool _refreshingSource = false;
 
   /// 暂停超过该时长后，恢复播放时重新取流。
-  static const _longPauseRefreshThreshold = Duration(minutes: 30);
+  static const _longPauseRefreshThreshold = Duration(minutes: 10);
 
   /// 镜像
   late final RxBool flipX = false.obs;
