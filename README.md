@@ -11,6 +11,8 @@
 </div>
 </div>
     <p>基于PiliPlus做了一些自用修改</p>
+
+> 本仓库是 `tiygu/PiliNara-Custom`：在上游基础上修复了长时间暂停恢复、隐藏窗口无法唤出、同版本误报更新，详见 [CUSTOM_FIXES.md](CUSTOM_FIXES.md)。
     
 <img src="assets/screenshots/510shots_so.png" width="32%" alt="home" />
 <img src="assets/screenshots/174shots_so.png" width="32%" alt="home" />
