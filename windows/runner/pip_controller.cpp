@@ -605,9 +605,12 @@ LRESULT CALLBACK PipController::HookWindowProc(HWND window,
       return 0;
     case WM_TIMER:
       if (wparam == kRetireTimerId) {
-        // A keyup was lost (lock screen / UAC secure desktop). Force exit.
+        // A keyup was lost (lock screen / UAC secure desktop). Force exit,
+        // unless the user re-enabled the controller while retiring.
         KillTimer(window, kRetireTimerId);
-        PostQuitMessage(0);
+        if (!self->enabled_.load()) {
+          PostQuitMessage(0);
+        }
         return 0;
       }
       if (wparam == kForegroundTimerId) {

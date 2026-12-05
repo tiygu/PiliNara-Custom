@@ -42,6 +42,7 @@ class PipControllerService {
       // Reset transient native state after a Dart hot restart.
       await _channel.invokeMethod<void>('setPipMode', false);
       await _channel.invokeMethod<void>('setWindowVisible', true);
+      await _channel.invokeMethod<void>('setCaptureMode', false);
       if (wanted) {
         final ok = await setEnabled(true, persist: false);
         if (!ok) {
