@@ -296,7 +296,8 @@ struct PipConfig {
 - `back`：keydown 立即 `-step`；**不支持长按**；自动连发不重复触发；keyup 只清理状态。
 - `forward`：keydown 启动 `longPressMs` 定时器；定时器到 → `onSpeedStart()`；keyup：
   - 已 long → `onSpeedEnd()`；
-  - 未 long → `onSeekForward(stepSeconds)`。
+  - 未 long → `onSeekForward(stepSeconds)`；
+  - keydown 时记录按下时刻，keyup 时按住时长 ≥ `longPressMs` 一律按长按处理（即使低优先级 `WM_TIMER` 晚于 keyup 送达），只结束倍速、绝不产生 seek。Dart 侧在倍速仍生效时收到 `onSeek` 也只结束倍速。
 - `minimize`：**原生直接执行**（见 4.10），不经过 Dart 往返；只向 Dart 发一个可选的状态通知。
 - keyup 用 VK 匹配（不要求修饰键仍按着），所以先松 Ctrl 也能恢复速度。
 

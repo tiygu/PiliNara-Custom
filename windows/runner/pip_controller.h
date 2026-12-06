@@ -227,6 +227,14 @@ class PipController {
   std::unordered_set<UINT> active_vks_;
   UINT long_press_vk_ = 0;
   bool long_press_started_ = false;
+  // True from the moment onSpeedStart is posted until a forward release (or
+  // disable) ends the boost. Kept separate from long_press_started_ so a
+  // release can never be mistaken for a short-press seek while a boost runs.
+  bool speed_boost_active_ = false;
+  // When the current forward hold began, used to classify the release even if
+  // the low-priority WM_TIMER delivery lost the race against the keyup.
+  uint64_t long_press_start_tick_ = 0;
+  UINT long_press_threshold_ms_ = 0;
   bool retiring_ = false;
   HHOOK keyboard_hook_ = nullptr;
   // Hook thread only.

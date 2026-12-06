@@ -564,6 +564,9 @@ void PipController::HookThreadMain(
   active_vks_.clear();
   long_press_vk_ = 0;
   long_press_started_ = false;
+  speed_boost_active_ = false;
+  long_press_start_tick_ = 0;
+  long_press_threshold_ms_ = 0;
   retiring_ = false;
   g_pip_controller = nullptr;
   CoUninitialize();
@@ -674,15 +677,28 @@ bool PipController::SwallowKeyUp(UINT vk) {
     if (hook_window != nullptr) {
       KillTimer(hook_window, kLongPressTimerId);
     }
-    if (long_press_started_) {
-      long_press_started_ = false;
-      long_press_vk_ = 0;
+    // A hold that reached the long-press threshold is a speed boost even if the
+    // low-priority WM_TIMER delivery lost the race against this keyup. Never
+    // turn such a release into a short-press seek.
+    const uint64_t held_ms =
+        long_press_start_tick_ == 0
+            ? 0
+            : GetTickCount64() - long_press_start_tick_;
+    const bool held_long = long_press_threshold_ms_ != 0 &&
+                           held_ms >= long_press_threshold_ms_;
+    const bool was_boost =
+        long_press_started_ || speed_boost_active_ || held_long;
+    long_press_started_ = false;
+    long_press_vk_ = 0;
+    long_press_start_tick_ = 0;
+    long_press_threshold_ms_ = 0;
+    if (was_boost) {
+      speed_boost_active_ = false;
+      // Idempotent on the Dart side: also covers the case where the timer
+      // never fired, so there is no boost to restore.
       PostMessage(main_window_, kMsgSpeedEnd, 0, 0);
-    } else {
-      long_press_vk_ = 0;
-      if (enabled_.load()) {
-        PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 1);
-      }
+    } else if (enabled_.load()) {
+      PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 1);
     }
   }
   return true;
@@ -763,12 +779,16 @@ PipController::HookDecision PipController::HandleKeyDown(UINT vk,
   suppressed_vks_[vk] = action;
   active_vks_.insert(vk);
   if (action == kForward) {
+    // Remember when this hold began (and with which threshold) so the release
+    // can be classified correctly even if WM_TIMER is delivered late.
     long_press_vk_ = vk;
     long_press_started_ = false;
+    long_press_start_tick_ = GetTickCount64();
+    long_press_threshold_ms_ =
+        static_cast<UINT>(std::max(100, config->longpress_ms));
     const HWND hook_window = hook_window_.load();
     if (hook_window != nullptr) {
-      const int longpress_ms = std::max(100, config->longpress_ms);
-      SetTimer(hook_window, kLongPressTimerId, static_cast<UINT>(longpress_ms),
+      SetTimer(hook_window, kLongPressTimerId, long_press_threshold_ms_,
                nullptr);
     }
   }
@@ -909,10 +929,13 @@ LRESULT CALLBACK PipController::HookWindowProc(HWND window,
         self->retiring_ = false;
         KillTimer(window, kRetireTimerId);
       } else {
-        // Never let a pending long-press boost survive disabling.
+        // Never let a pending long-press boost survive disabling. The hold's
+        // start tick is kept so its eventual keyup is still classified by
+        // duration if the controller is re-enabled while the key is down.
         KillTimer(window, kLongPressTimerId);
         self->long_press_vk_ = 0;
         self->long_press_started_ = false;
+        self->speed_boost_active_ = false;
         if (self->suppressed_vks_.empty()) {
           PostQuitMessage(0);
         } else {
@@ -960,6 +983,7 @@ LRESULT CALLBACK PipController::HookWindowProc(HWND window,
             self->suppressed_vks_.find(self->long_press_vk_) !=
                 self->suppressed_vks_.end()) {
           self->long_press_started_ = true;
+          self->speed_boost_active_ = true;
           PostMessage(self->main_window_, kMsgSpeedStart, 0, 0);
         }
         return 0;

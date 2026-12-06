@@ -175,6 +175,10 @@ class PlayerFocus extends StatelessWidget {
           if (hasPlayer) {
             if (plPlayerController.longPressStatus.value) {
               plPlayerController.setLongPressStatus(false);
+            } else if (plPlayerController.isGlobalSpeedBoostActive) {
+              // The PiP controller owns this hold: releasing it must only end
+              // the speed boost, never seek.
+              unawaited(plPlayerController.endGlobalSpeedBoost());
             } else {
               plPlayerController.onForward(
                 plPlayerController.fastForBackwardDuration,

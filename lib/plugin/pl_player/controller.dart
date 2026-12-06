@@ -127,6 +127,9 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   double? _speedBeforeGlobalBoost;
   double? _lastPlaybackSpeedBeforeGlobalBoost;
 
+  /// True while a PiP hotkey long-press speed boost is in effect.
+  bool get isGlobalSpeedBoostActive => _speedBeforeGlobalBoost != null;
+
   final RxDouble volume = RxDouble(
     PlatformUtils.isDesktop ? Pref.desktopVolume : 1.0,
   );
@@ -450,6 +453,18 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   void _handlePipControllerSeek(double deltaSeconds) {
     if (!isDesktopPip) return;
+    // A PiP seek is only ever a short-press release. If a boost is still
+    // active, this release belongs to a long press whose keyup was lost or
+    // misclassified (e.g. focus moved away mid-hold and the native timer lost
+    // the race). Restore the speed instead of jumping forward.
+    if (isGlobalSpeedBoostActive) {
+      unawaited(endGlobalSpeedBoost());
+      return;
+    }
+    if (longPressStatus.value) {
+      unawaited(setLongPressStatus(false));
+      return;
+    }
     _seekByPipStep(deltaSeconds);
   }
 
@@ -458,7 +473,17 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   }
 
   void _handlePipControllerSpeedEnd() {
-    unawaited(endGlobalSpeedBoost());
+    unawaited(_endPipSpeedBoosts());
+  }
+
+  Future<void> _endPipSpeedBoosts() async {
+    await endGlobalSpeedBoost();
+    // If focus left the app mid-hold, the in-app long-press speed can still be
+    // active even though its keyup went to another window. The native end
+    // belongs to the same release, so restore that boost too.
+    if (longPressStatus.value) {
+      await setLongPressStatus(false);
+    }
   }
 
   /// Seek by |deltaSeconds| relative to the current position. Seeks are
