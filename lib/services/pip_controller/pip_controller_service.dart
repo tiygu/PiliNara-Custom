@@ -61,6 +61,7 @@ class PipControllerService {
       longSpeed: Pref.pipControllerLongSpeed,
       foregroundProcess: Pref.pipControllerForeground,
       mousePassthrough: Pref.pipControllerMousePassthrough,
+      acceptInjected: Pref.pipControllerAcceptInjected,
     ).normalized();
 
     final wanted = Pref.pipControllerEnabled;
@@ -286,6 +287,7 @@ class PipControllerService {
       Pref.setPipControllerLongSpeed(value.longSpeed),
       Pref.setPipControllerForeground(value.foregroundProcess),
       Pref.setPipControllerMousePassthrough(value.mousePassthrough),
+      Pref.setPipControllerAcceptInjected(value.acceptInjected),
     ]);
   }
 

@@ -457,6 +457,19 @@ class _PipControllerSettingPageState extends State<PipControllerSettingPage> {
                             : (error.isEmpty ? colors.outline : colors.error),
                       ),
                       _StatusPill(
+                        label: '鼠标钩子',
+                        value: status == null
+                            ? '检查中'
+                            : status['mouseHookInstalled'] == true
+                            ? '已安装'
+                            : '未安装',
+                        indicator: status == null
+                            ? colors.outline
+                            : status['mouseHookInstalled'] == true
+                            ? colors.primary
+                            : colors.outline,
+                      ),
+                      _StatusPill(
                         label: '画中画',
                         value: boolLabel('pipMode', '已进入', '未进入'),
                       ),
@@ -647,6 +660,19 @@ class _PipControllerSettingPageState extends State<PipControllerSettingPage> {
             value: _config.mousePassthrough,
             onChanged: (value) =>
                 _apply(_config.copyWith(mousePassthrough: value)),
+          ),
+          const Divider(height: 1, indent: 16, endIndent: 16),
+          SwitchListTile(
+            title: const Text('接受宏工具等模拟按键'),
+            subtitle: Text(
+              '打开后，其它程序（RMT、AutoHotkey、屏幕键盘、远程桌面）'
+              '用 SendInput 发出的按键也能触发画中画快捷键。\n'
+              '代价是这些程序按下的同名按键会被吞掉、不再传给游戏或其它窗口。',
+              style: subtitleStyle,
+            ),
+            value: _config.acceptInjected,
+            onChanged: (value) =>
+                _apply(_config.copyWith(acceptInjected: value)),
           ),
           const SizedBox(height: 6),
         ],
@@ -1050,6 +1076,16 @@ String _keycapLabel(String name) {
       return 'PgDn';
     case 'Space':
       return '空格';
+    case 'MButton':
+      return '中键';
+    case 'XButton1':
+      return '侧键1';
+    case 'XButton2':
+      return '侧键2';
+    case 'LButton':
+      return '左键';
+    case 'RButton':
+      return '右键';
     default:
       return name;
   }
@@ -1129,6 +1165,7 @@ class _CaptureHotkeyDialogState extends State<_CaptureHotkeyDialog> {
           const SizedBox(height: 14),
           Text(
             'Esc 取消；Delete 可以作为主键。\n'
+            '鼠标中键 / 侧键也可以直接绑定。\n'
             'Win 组合键可能被系统优先处理。',
             style: theme.textTheme.bodySmall?.copyWith(
               color: theme.colorScheme.outline,

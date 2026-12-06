@@ -1610,6 +1610,11 @@ abstract final class Pref {
     return value is bool ? value : true;
   }
 
+  static bool get pipControllerAcceptInjected {
+    final value = _setting.get(SettingBoxKey.pipControllerAcceptInjected);
+    return value is bool ? value : false;
+  }
+
   static bool get pipControllerConsentShown {
     final value = _setting.get(SettingBoxKey.pipControllerConsentShown);
     return value is bool ? value : false;
@@ -1635,6 +1640,9 @@ abstract final class Pref {
 
   static Future<void> setPipControllerMousePassthrough(bool value) =>
       _setting.put(SettingBoxKey.pipControllerMousePassthrough, value);
+
+  static Future<void> setPipControllerAcceptInjected(bool value) =>
+      _setting.put(SettingBoxKey.pipControllerAcceptInjected, value);
 
   static Future<void> setPipControllerConsentShown(bool value) =>
       _setting.put(SettingBoxKey.pipControllerConsentShown, value);

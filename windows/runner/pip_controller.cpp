@@ -528,6 +528,7 @@ void PipController::HookThreadMain(
   SetTimer(hook_window, kPassthroughTimerId, kPassthroughIntervalMs, nullptr);
 
   RefreshForegroundCache();
+  UpdateMouseHook();
   hook_installed_.store(true);
   complete(true);
   PostMessage(main_window_, kMsgStatusChanged, 0, 0);
@@ -550,6 +551,11 @@ void PipController::HookThreadMain(
     UnhookWindowsHookEx(keyboard_hook_);
     keyboard_hook_ = nullptr;
   }
+  if (mouse_hook_ != nullptr) {
+    UnhookWindowsHookEx(mouse_hook_);
+    mouse_hook_ = nullptr;
+  }
+  mouse_hook_installed_.store(false);
   DestroyWindow(hook_window);
   hook_window_.store(nullptr);
   hook_installed_.store(false);
@@ -597,98 +603,140 @@ LRESULT CALLBACK PipController::HookProc(int code,
   return g_pip_controller->HandleKeyboardHook(code, wparam, lparam);
 }
 
-LRESULT PipController::HandleKeyboardHook(int code,
-                                          WPARAM wparam,
-                                          LPARAM lparam) {
-  if (code != HC_ACTION) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+LRESULT CALLBACK PipController::MouseHookProc(int code,
+                                              WPARAM wparam,
+                                              LPARAM lparam) {
+  if (g_pip_controller == nullptr) {
+    return CallNextHookEx(nullptr, code, wparam, lparam);
   }
+  return g_pip_controller->HandleMouseHook(code, wparam, lparam);
+}
 
-  const auto* data = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
-  if (data == nullptr || (data->flags & LLKHF_INJECTED) != 0) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
-  }
-
-  const UINT vk = data->vkCode;
-  const bool is_up = wparam == WM_KEYUP || wparam == WM_SYSKEYUP;
-  if (is_up) {
-    const auto suppressed = suppressed_vks_.find(vk);
-    if (suppressed != suppressed_vks_.end()) {
-      const int action = suppressed->second;
-      suppressed_vks_.erase(suppressed);
-      active_vks_.erase(vk);
-      // Forward is a short-press seek on keyup; a long hold becomes a speed
-      // boost instead. Other actions already ran on keydown.
-      if (action == kForward) {
-        const HWND hook_window = hook_window_.load();
-        if (hook_window != nullptr) {
-          KillTimer(hook_window, kLongPressTimerId);
-        }
-        if (long_press_started_) {
-          long_press_started_ = false;
-          long_press_vk_ = 0;
-          PostMessage(main_window_, kMsgSpeedEnd, 0, 0);
-        } else {
-          long_press_vk_ = 0;
-          if (enabled_.load()) {
-            PostMessage(main_window_, kMsgHotkey,
-                        static_cast<WPARAM>(action), 1);
-          }
-        }
+void PipController::UpdateMouseHook() {
+  // Only the hook thread touches mouse_hook_.
+  //
+  // A low-level mouse hook slows down every mouse event system-wide, even when
+  // the callback immediately returns. So it is only installed while it can
+  // actually do something: a mouse button is bound AND the PiP window is
+  // eligible to receive actions, or a capture is waiting for a button.
+  auto config = LoadHotkeyConfig();
+  bool needed = capture_mode_.load();
+  if (!needed && config && enabled_.load() && pip_mode_.load() &&
+      window_visible_.load()) {
+    for (const auto& binding : config->bindings) {
+      if (IsMouseVk(binding.vk)) {
+        needed = true;
+        break;
       }
-      return 1;
     }
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
   }
 
-  const bool is_down = wparam == WM_KEYDOWN || wparam == WM_SYSKEYDOWN;
-  if (!is_down) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+  // A button swallowed on keydown must still get its keyup swallowed, otherwise
+  // the target window sees a button that never comes back up.
+  if (needed) {
+    for (const auto& entry : suppressed_vks_) {
+      if (entry.second != -1 && IsMouseVk(entry.first)) {
+        needed = true;
+        break;
+      }
+    }
   }
 
-  if (IsModifierKey(vk)) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+  if (needed && mouse_hook_ == nullptr) {
+    mouse_hook_ =
+        SetWindowsHookExW(WH_MOUSE_LL, &PipController::MouseHookProc,
+                          instance_, 0);
+    if (mouse_hook_ == nullptr) {
+      SetError(L"安装全局鼠标钩子失败");
+    }
+    mouse_hook_installed_.store(mouse_hook_ != nullptr);
+    return;
+  }
+  if (!needed && mouse_hook_ != nullptr) {
+    UnhookWindowsHookEx(mouse_hook_);
+    mouse_hook_ = nullptr;
+  }
+  mouse_hook_installed_.store(mouse_hook_ != nullptr);
+}
+
+bool PipController::SwallowKeyUp(UINT vk) {
+  const auto suppressed = suppressed_vks_.find(vk);
+  if (suppressed == suppressed_vks_.end()) {
+    return false;
+  }
+  const int action = suppressed->second;
+  suppressed_vks_.erase(suppressed);
+  active_vks_.erase(vk);
+  // Forward is a short-press seek on keyup; a long hold becomes a speed boost
+  // instead. Other actions already ran on keydown.
+  if (action == kForward) {
+    const HWND hook_window = hook_window_.load();
+    if (hook_window != nullptr) {
+      KillTimer(hook_window, kLongPressTimerId);
+    }
+    if (long_press_started_) {
+      long_press_started_ = false;
+      long_press_vk_ = 0;
+      PostMessage(main_window_, kMsgSpeedEnd, 0, 0);
+    } else {
+      long_press_vk_ = 0;
+      if (enabled_.load()) {
+        PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 1);
+      }
+    }
+  }
+  return true;
+}
+
+PipController::HookDecision PipController::HandleKeyDown(UINT vk,
+                                                         bool injected) {
+  auto config = LoadHotkeyConfig();
+
+  // Another program's synthetic input (macro tools, on-screen keyboards, remote
+  // desktop) is ignored unless the user explicitly opted in. Otherwise a single
+  // SendInput from any tool would be stolen by the PiP controller.
+  if (injected && (!config || !config->accept_injected)) {
+    return HookDecision::kPass;
   }
 
   // Auto-repeat: the key is already being handled; swallow without
   // re-dispatching or resetting any timer.
   if (active_vks_.find(vk) != active_vks_.end()) {
-    return 1;
+    return HookDecision::kSwallow;
   }
 
-  // Capture mode ignores normal gating (even when PiliNara is foreground)
-  // and consumes the next non-modifier key. Alt+Tab must pass through so the
-  // user can leave the app; the resulting foreground change cancels capture.
+  // Capture mode ignores normal gating (even when PiliNara is foreground) and
+  // consumes the next non-modifier key. Alt+Tab must pass through so the user
+  // can leave the app; the resulting foreground change cancels capture.
   if (capture_mode_.load()) {
     const UINT modifiers = CurrentModifiers();
     if (vk == VK_TAB && (modifiers & kModAlt) != 0) {
-      return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+      return HookDecision::kPass;
     }
     capture_mode_.store(false);
     if (vk == VK_ESCAPE) {
       PostMessage(main_window_, kMsgCaptureCancelled, 0, 0);
     } else {
-      PostMessage(main_window_, kMsgCapture,
-                  static_cast<WPARAM>(modifiers), static_cast<LPARAM>(vk));
+      PostMessage(main_window_, kMsgCapture, static_cast<WPARAM>(modifiers),
+                  static_cast<LPARAM>(vk));
     }
-    // Swallow the captured key and its matching keyup so the Flutter page
-    // never receives it.
+    // Swallow the captured key and its matching keyup so the Flutter page never
+    // receives it.
     suppressed_vks_[vk] = -1;
     active_vks_.insert(vk);
-    return 1;
+    // Capture ended here rather than through kMsgSetCapture; drop the mouse
+    // hook again if no binding needs it. Unhooking from inside the mouse hook's
+    // own callback is not safe, so defer it to the message loop.
+    PostHookMessage(kMsgUpdateMouseHook, 0, 0);
+    return HookDecision::kSwallow;
   }
 
   if (!enabled_.load() || !pip_mode_.load() || !window_visible_.load()) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+    return HookDecision::kPass;
   }
 
-  if (self_foreground_.load() || !foreground_matches_.load()) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
-  }
-
-  auto config = LoadHotkeyConfig();
-  if (!config) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+  if (self_foreground_.load() || !foreground_matches_.load() || !config) {
+    return HookDecision::kPass;
   }
 
   const UINT modifiers = CurrentModifiers();
@@ -701,15 +749,15 @@ LRESULT PipController::HandleKeyboardHook(int code,
     }
   }
   if (action < 0) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+    return HookDecision::kPass;
   }
 
   const bool iconic = main_window_ != nullptr && IsIconic(main_window_);
   if (iconic && action != kMinimize) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+    return HookDecision::kPass;
   }
   if (!foreground_matches_.load() && !(iconic && action == kMinimize)) {
-    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+    return HookDecision::kPass;
   }
 
   suppressed_vks_[vk] = action;
@@ -720,12 +768,120 @@ LRESULT PipController::HandleKeyboardHook(int code,
     const HWND hook_window = hook_window_.load();
     if (hook_window != nullptr) {
       const int longpress_ms = std::max(100, config->longpress_ms);
-      SetTimer(hook_window, kLongPressTimerId,
-               static_cast<UINT>(longpress_ms), nullptr);
+      SetTimer(hook_window, kLongPressTimerId, static_cast<UINT>(longpress_ms),
+               nullptr);
     }
   }
   PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 0);
-  return 1;
+  return HookDecision::kSwallow;
+}
+
+LRESULT PipController::HandleKeyboardHook(int code,
+                                          WPARAM wparam,
+                                          LPARAM lparam) {
+  if (code != HC_ACTION) {
+    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+  }
+
+  const auto* data = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lparam);
+  if (data == nullptr) {
+    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+  }
+
+  const UINT vk = data->vkCode;
+  const bool is_up = wparam == WM_KEYUP || wparam == WM_SYSKEYUP;
+  if (is_up) {
+    return SwallowKeyUp(vk) ? 1 : CallNextHookEx(keyboard_hook_, code, wparam,
+                                                 lparam);
+  }
+
+  if (wparam != WM_KEYDOWN && wparam != WM_SYSKEYDOWN) {
+    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+  }
+
+  // Modifiers never map to an action and never end capture; they only take part
+  // in the exact-modifier match below.
+  if (IsModifierKey(vk)) {
+    return CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+  }
+
+  const bool injected = (data->flags & LLKHF_INJECTED) != 0;
+  return HandleKeyDown(vk, injected) == HookDecision::kSwallow
+             ? 1
+             : CallNextHookEx(keyboard_hook_, code, wparam, lparam);
+}
+
+LRESULT PipController::HandleMouseHook(int code,
+                                       WPARAM wparam,
+                                       LPARAM lparam) {
+  if (code != HC_ACTION) {
+    return CallNextHookEx(mouse_hook_, code, wparam, lparam);
+  }
+
+  const auto* data = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+  if (data == nullptr) {
+    return CallNextHookEx(mouse_hook_, code, wparam, lparam);
+  }
+
+  UINT vk = 0;
+  bool is_down = false;
+  bool is_up = false;
+  switch (wparam) {
+    case WM_LBUTTONDOWN:
+      vk = VK_LBUTTON;
+      is_down = true;
+      break;
+    case WM_LBUTTONUP:
+      vk = VK_LBUTTON;
+      is_up = true;
+      break;
+    case WM_RBUTTONDOWN:
+      vk = VK_RBUTTON;
+      is_down = true;
+      break;
+    case WM_RBUTTONUP:
+      vk = VK_RBUTTON;
+      is_up = true;
+      break;
+    case WM_MBUTTONDOWN:
+      vk = VK_MBUTTON;
+      is_down = true;
+      break;
+    case WM_MBUTTONUP:
+      vk = VK_MBUTTON;
+      is_up = true;
+      break;
+    case WM_XBUTTONDOWN:
+    case WM_XBUTTONUP:
+      vk = HIWORD(data->mouseData) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2;
+      is_down = wparam == WM_XBUTTONDOWN;
+      is_up = !is_down;
+      break;
+    default:
+      // Movement and wheel are never bound; keep the callback as cheap as
+      // possible because it runs for every mouse event system-wide.
+      return CallNextHookEx(mouse_hook_, code, wparam, lparam);
+  }
+
+  if (is_up) {
+    return SwallowKeyUp(vk) ? 1 : CallNextHookEx(mouse_hook_, code, wparam,
+                                                 lparam);
+  }
+  if (!is_down) {
+    return CallNextHookEx(mouse_hook_, code, wparam, lparam);
+  }
+
+  // Capture mode would otherwise eat the left click on the dialog's own cancel
+  // button, so only side/middle buttons are capturable.
+  if (capture_mode_.load() &&
+      (vk == VK_LBUTTON || vk == VK_RBUTTON)) {
+    return CallNextHookEx(mouse_hook_, code, wparam, lparam);
+  }
+
+  const bool injected = (data->flags & LLMHF_INJECTED) != 0;
+  return HandleKeyDown(vk, injected) == HookDecision::kSwallow
+             ? 1
+             : CallNextHookEx(mouse_hook_, code, wparam, lparam);
 }
 
 LRESULT CALLBACK PipController::HookWindowProc(HWND window,
@@ -770,8 +926,13 @@ LRESULT CALLBACK PipController::HookWindowProc(HWND window,
       return 0;
     case kMsgRecomputeFilter:
       self->RefreshForegroundCache();
+      self->UpdateMouseHook();
       return 0;
     case kMsgSetCapture:
+      self->UpdateMouseHook();
+      return 0;
+    case kMsgUpdateMouseHook:
+      self->UpdateMouseHook();
       return 0;
     case WM_TIMER:
       if (wparam == kRetireTimerId) {
@@ -970,12 +1131,14 @@ void PipController::SetPipMode(bool value) {
   if (!value) {
     NotifySpeedEnd();
   }
+  PostHookMessage(kMsgUpdateMouseHook, 0, 0);
   UpdatePassthrough();
   NotifyStatus();
 }
 
 void PipController::SetWindowVisible(bool value) {
   window_visible_.store(value);
+  PostHookMessage(kMsgUpdateMouseHook, 0, 0);
   UpdatePassthrough();
   NotifyStatus();
 }
@@ -1020,6 +1183,12 @@ void PipController::Configure(const flutter::EncodableMap& config) {
   if (const auto* value = FindMapValue(config, "mousePassthrough")) {
     if (const auto* flag = std::get_if<bool>(value)) {
       mouse_passthrough_.store(*flag);
+    }
+  }
+
+  if (const auto* value = FindMapValue(config, "acceptInjected")) {
+    if (const auto* flag = std::get_if<bool>(value)) {
+      next->accept_injected = *flag;
     }
   }
 
@@ -1068,6 +1237,8 @@ flutter::EncodableMap PipController::GetStatus() const {
       flutter::EncodableValue(window_visible_.load());
   status[flutter::EncodableValue("captureMode")] =
       flutter::EncodableValue(capture_mode_.load());
+  status[flutter::EncodableValue("mouseHookInstalled")] =
+      flutter::EncodableValue(mouse_hook_installed_.load());
   status[flutter::EncodableValue("passthrough")] =
       flutter::EncodableValue(passthrough_active_.load());
   status[flutter::EncodableValue("foreground")] =

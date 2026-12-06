@@ -84,6 +84,11 @@ Map<int, String> _buildVkNames() {
     0xDD: 'RightBracket',
     0xDE: 'Quote',
     0xDF: 'OEM8',
+    0x01: 'LButton',
+    0x02: 'RButton',
+    0x04: 'MButton',
+    0x05: 'XButton1',
+    0x06: 'XButton2',
   });
   return map;
 }

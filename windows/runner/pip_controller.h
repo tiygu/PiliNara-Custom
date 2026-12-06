@@ -67,7 +67,12 @@ class PipController {
     double step_seconds = 3.0;
     int longpress_ms = 280;
     double long_speed = 2.0;
+    // Off by default: another program's SendInput would otherwise be swallowed
+    // (macro tools, on-screen keyboards, remote desktop, accessibility input).
+    bool accept_injected = false;
   };
+
+  enum class HookDecision { kPass, kSwallow };
 
   // Messages posted by the hook thread to the platform thread.
   static constexpr UINT kMsgHookExited = WM_APP + 0x510;
@@ -84,6 +89,7 @@ class PipController {
   static constexpr UINT kMsgSetCapture = WM_APP + 0x521;
   static constexpr UINT kMsgRecomputeFilter = WM_APP + 0x522;
   static constexpr UINT kMsgForceExit = WM_APP + 0x523;
+  static constexpr UINT kMsgUpdateMouseHook = WM_APP + 0x524;
 
   static constexpr UINT_PTR kRetireTimerId = 0x5043;
   static constexpr UINT_PTR kPassthroughTimerId = 0x5045;
@@ -93,6 +99,7 @@ class PipController {
   static constexpr UINT kUnlockSuspendMs = 20000;
 
   static LRESULT CALLBACK HookProc(int code, WPARAM wparam, LPARAM lparam);
+  static LRESULT CALLBACK MouseHookProc(int code, WPARAM wparam, LPARAM lparam);
   static LRESULT CALLBACK HookWindowProc(HWND window,
                                          UINT message,
                                          WPARAM wparam,
@@ -106,6 +113,25 @@ class PipController {
                                     DWORD event_time);
 
   LRESULT HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam);
+  LRESULT HandleMouseHook(int code, WPARAM wparam, LPARAM lparam);
+
+  // Shared gating + action dispatch for one physical key press. Returns whether
+  // the event must be swallowed (and the hook state updated) or passed on.
+  HookDecision HandleKeyDown(UINT vk, bool injected);
+
+  // Finishes an action started on keydown and returns true when the matching
+  // keyup must be swallowed too (symmetric swallow, prevents sticky keys).
+  bool SwallowKeyUp(UINT vk);
+
+  // Hook thread only. WH_MOUSE_LL fires for every mouse move system-wide, so
+  // the hook is only installed while a mouse button is actually bound or while
+  // capture mode is waiting for one.
+  void UpdateMouseHook();
+
+  static bool IsMouseVk(UINT vk) {
+    return vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON ||
+           vk == VK_XBUTTON1 || vk == VK_XBUTTON2;
+  }
 
   void HandleMethodCall(
       const flutter::MethodCall<flutter::EncodableValue>& call,
@@ -203,6 +229,10 @@ class PipController {
   bool long_press_started_ = false;
   bool retiring_ = false;
   HHOOK keyboard_hook_ = nullptr;
+  // Hook thread only.
+  HHOOK mouse_hook_ = nullptr;
+  // Mirrors mouse_hook_ for GetStatus(), which runs on the platform thread.
+  std::atomic<bool> mouse_hook_installed_{false};
   HWINEVENTHOOK win_event_hook_ = nullptr;
   HINSTANCE instance_ = nullptr;
 };

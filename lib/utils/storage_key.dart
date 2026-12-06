@@ -244,6 +244,7 @@ abstract final class SettingBoxKey {
       pipControllerLongSpeed = 'pipControllerLongSpeed',
       pipControllerForeground = 'pipControllerForeground',
       pipControllerMousePassthrough = 'pipControllerMousePassthrough',
+      pipControllerAcceptInjected = 'pipControllerAcceptInjected',
       pipControllerConsentShown = 'pipControllerConsentShown';
 
   static const String subtitlePreferenceV2 = 'subtitlePreferenceV2',

@@ -40,6 +40,7 @@ class PipControllerConfig {
     required this.longSpeed,
     required this.foregroundProcess,
     required this.mousePassthrough,
+    this.acceptInjected = false,
   });
 
   final Map<String, String> hotkeys;
@@ -48,6 +49,11 @@ class PipControllerConfig {
   final double longSpeed;
   final String foregroundProcess;
   final bool mousePassthrough;
+
+  /// Also match synthetic input produced by other programs (macro tools,
+  /// on-screen keyboards, remote desktop). Off by default because it lets any
+  /// SendInput be swallowed by the PiP controller.
+  final bool acceptInjected;
 
   static const PipControllerConfig defaults = PipControllerConfig(
     hotkeys: pipDefaultHotkeys,
@@ -65,6 +71,7 @@ class PipControllerConfig {
     double? longSpeed,
     String? foregroundProcess,
     bool? mousePassthrough,
+    bool? acceptInjected,
   }) {
     return PipControllerConfig(
       hotkeys: hotkeys ?? this.hotkeys,
@@ -73,6 +80,7 @@ class PipControllerConfig {
       longSpeed: longSpeed ?? this.longSpeed,
       foregroundProcess: foregroundProcess ?? this.foregroundProcess,
       mousePassthrough: mousePassthrough ?? this.mousePassthrough,
+      acceptInjected: acceptInjected ?? this.acceptInjected,
     );
   }
 
@@ -101,6 +109,7 @@ class PipControllerConfig {
       longSpeed: longSpeed.clamp(1.0, 5.0).toDouble(),
       foregroundProcess: foregroundProcess.trim(),
       mousePassthrough: mousePassthrough,
+      acceptInjected: acceptInjected,
     );
   }
 
@@ -117,6 +126,7 @@ class PipControllerConfig {
       'longpressMs': longPressMs,
       'longSpeed': longSpeed,
       'mousePassthrough': mousePassthrough,
+      'acceptInjected': acceptInjected,
     };
   }
 
@@ -130,6 +140,7 @@ class PipControllerConfig {
     var longSpeed = defaults.longSpeed;
     var foregroundProcess = defaults.foregroundProcess;
     var mousePassthrough = defaults.mousePassthrough;
+    var acceptInjected = defaults.acceptInjected;
     var found = false;
     String? section;
 
@@ -186,6 +197,7 @@ class PipControllerConfig {
       longSpeed: longSpeed,
       foregroundProcess: foregroundProcess,
       mousePassthrough: mousePassthrough,
+      acceptInjected: acceptInjected,
     ).normalized();
   }
 
