@@ -567,6 +567,7 @@ void PipController::HookThreadMain(
   speed_boost_active_ = false;
   long_press_start_tick_ = 0;
   long_press_threshold_ms_ = 0;
+  boost_end_tick_ = 0;
   retiring_ = false;
   g_pip_controller = nullptr;
   CoUninitialize();
@@ -680,10 +681,9 @@ bool PipController::SwallowKeyUp(UINT vk) {
     // A hold that reached the long-press threshold is a speed boost even if the
     // low-priority WM_TIMER delivery lost the race against this keyup. Never
     // turn such a release into a short-press seek.
-    const uint64_t held_ms =
-        long_press_start_tick_ == 0
-            ? 0
-            : GetTickCount64() - long_press_start_tick_;
+    const uint64_t now = GetTickCount64();
+    const uint64_t down_tick = long_press_start_tick_;
+    const uint64_t held_ms = down_tick == 0 ? 0 : now - down_tick;
     const bool held_long = long_press_threshold_ms_ != 0 &&
                            held_ms >= long_press_threshold_ms_;
     const bool was_boost =
@@ -694,11 +694,22 @@ bool PipController::SwallowKeyUp(UINT vk) {
     long_press_threshold_ms_ = 0;
     if (was_boost) {
       speed_boost_active_ = false;
+      boost_end_tick_ = now;
       // Idempotent on the Dart side: also covers the case where the timer
       // never fired, so there is no boost to restore.
       PostMessage(main_window_, kMsgSpeedEnd, 0, 0);
     } else if (enabled_.load()) {
-      PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 1);
+      // A short tap that starts immediately after a boost release is switch
+      // bounce from the release itself, not a new press: seeking here is the
+      // "release the side button and the video jumps +N seconds" bug. Real
+      // taps have their keydown later than this window.
+      const bool bounce =
+          boost_end_tick_ != 0 && down_tick >= boost_end_tick_ &&
+          down_tick - boost_end_tick_ <= kBoostReleaseBounceMs &&
+          held_ms <= kBoostReleaseBounceMs;
+      if (!bounce) {
+        PostMessage(main_window_, kMsgHotkey, static_cast<WPARAM>(action), 1);
+      }
     }
   }
   return true;

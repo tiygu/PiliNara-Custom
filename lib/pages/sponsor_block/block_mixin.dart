@@ -9,6 +9,7 @@ import 'package:PiliPlus/models/common/sponsor_block/segment_model.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/models_new/sponsor_block/segment_item.dart';
+import 'package:PiliPlus/services/pip_controller/pip_event_log.dart';
 import 'package:PiliPlus/utils/duration_utils.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
 import 'package:easy_debounce/easy_throttle.dart';
@@ -250,6 +251,10 @@ mixin BlockMixin on GetxController {
 
   Future<void> onSkip(SegmentModel item, {bool isSkip = true}) async {
     try {
+      PipEventLog.log(
+        'sponsorblock-skip ${item.segment.$1}->${item.segment.$2} '
+        'type=${item.skipType.name}',
+      );
       await seekTo(Duration(milliseconds: item.segment.$2));
       if (isSkip) {
         _skipToast(item);

@@ -68,6 +68,8 @@
   - 前台/PiP/窗口可见性 gating
   - 快捷键匹配、长按倍速计时、最小化/恢复、鼠标穿透/20 秒解锁、快捷键捕获
   - 长按前进键松开只结束倍速、不再触发短按快进：原生记录按下时刻，松开时按住时长达到阈值即按长按处理（不依赖低优先级 `WM_TIMER` 是否先于 keyup 送达）；Dart 侧在全局倍速或播放器长按倍速仍生效时也忽略 `onSeek`，并结束该次倍速
+  - 松开长按后 200ms 内的短按视为同一次松手产生的抖动/重复事件，原生与 Dart 双层忽略，不会出现「松开侧键反而 +N 秒」；之后的正常点按不受影响
+  - PiP 事件写入 `%APPDATA%\com.example\PiliNara\pip_events.log`（seek/speed/SponsorBlock 跳过，512KB 自动截断），用于排查「意外快进」究竟是控制器还是 SponsorBlock 自动跳过
   - 鼠标中键/侧键（`VK_MBUTTON`/`VK_XBUTTON1`/`VK_XBUTTON2`）走低级鼠标钩子，与键盘共用同一套绑定表、gating 和对称吞键
   - 鼠标钩子按需安装：只有存在鼠标绑定且处于 PiP、正在捕获、或有按键未松开时才挂上，避免 `WH_MOUSE_LL` 拖慢全局鼠标
   - 复用旧互斥量 `PiPControllerSingleton_v13` 让旧外部控制器让位

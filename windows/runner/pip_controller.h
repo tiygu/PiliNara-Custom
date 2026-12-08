@@ -97,6 +97,9 @@ class PipController {
   static constexpr UINT kRetireTimeoutMs = 1500;
   static constexpr UINT kPassthroughIntervalMs = 1000;
   static constexpr UINT kUnlockSuspendMs = 20000;
+  // A tap whose keydown starts this soon after a boost release is switch
+  // bounce from the same physical release, not a new short press.
+  static constexpr uint64_t kBoostReleaseBounceMs = 200;
 
   static LRESULT CALLBACK HookProc(int code, WPARAM wparam, LPARAM lparam);
   static LRESULT CALLBACK MouseHookProc(int code, WPARAM wparam, LPARAM lparam);
@@ -235,6 +238,9 @@ class PipController {
   // the low-priority WM_TIMER delivery lost the race against the keyup.
   uint64_t long_press_start_tick_ = 0;
   UINT long_press_threshold_ms_ = 0;
+  // When the last forward speed boost ended. Used to drop a bounce tap that
+  // arrives just after the release instead of turning it into a seek.
+  uint64_t boost_end_tick_ = 0;
   bool retiring_ = false;
   HHOOK keyboard_hook_ = nullptr;
   // Hook thread only.

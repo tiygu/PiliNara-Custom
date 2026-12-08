@@ -33,6 +33,7 @@ import 'package:PiliPlus/plugin/pl_player/utils/danmaku_options.dart';
 import 'package:PiliPlus/plugin/pl_player/utils/fullscreen.dart';
 import 'package:PiliPlus/services/live_pip_overlay_service.dart';
 import 'package:PiliPlus/services/pip_controller/pip_controller_service.dart';
+import 'package:PiliPlus/services/pip_controller/pip_event_log.dart';
 import 'package:PiliPlus/services/pip_overlay_service.dart';
 import 'package:PiliPlus/services/service_locator.dart';
 import 'package:PiliPlus/utils/accounts.dart';
@@ -129,6 +130,13 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   /// True while a PiP hotkey long-press speed boost is in effect.
   bool get isGlobalSpeedBoostActive => _speedBeforeGlobalBoost != null;
+
+  /// Monotonic clock and timestamp of the last native speed-boost end. A seek
+  /// arriving right after a boost release is a duplicate/stray event from a
+  /// bouncing switch, not a tap, and must not move the playhead.
+  final Stopwatch _pipClock = Stopwatch()..start();
+  int _lastPipBoostEndUs = 0;
+  static const int _pipBoostEndSeekGuardUs = 200 * 1000;
 
   final RxDouble volume = RxDouble(
     PlatformUtils.isDesktop ? Pref.desktopVolume : 1.0,
@@ -453,26 +461,48 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
 
   void _handlePipControllerSeek(double deltaSeconds) {
     if (!isDesktopPip) return;
+    final sinceBoostEnd = _lastPipBoostEndUs == 0
+        ? -1
+        : _pipClock.elapsedMicroseconds - _lastPipBoostEndUs;
+    PipEventLog.log(
+      'seek-event delta=$deltaSeconds pos=$positionInMilliseconds '
+      'boost=$isGlobalSpeedBoostActive lp=${longPressStatus.value} '
+      'sinceBoostEndUs=$sinceBoostEnd',
+    );
     // A PiP seek is only ever a short-press release. If a boost is still
     // active, this release belongs to a long press whose keyup was lost or
     // misclassified (e.g. focus moved away mid-hold and the native timer lost
     // the race). Restore the speed instead of jumping forward.
     if (isGlobalSpeedBoostActive) {
+      PipEventLog.log('seek-suppressed reason=boost-active');
+      _lastPipBoostEndUs = _pipClock.elapsedMicroseconds;
       unawaited(endGlobalSpeedBoost());
       return;
     }
     if (longPressStatus.value) {
+      PipEventLog.log('seek-suppressed reason=long-press');
+      _lastPipBoostEndUs = _pipClock.elapsedMicroseconds;
       unawaited(setLongPressStatus(false));
+      return;
+    }
+    if (sinceBoostEnd >= 0 && sinceBoostEnd < _pipBoostEndSeekGuardUs) {
+      PipEventLog.log('seek-suppressed reason=post-boost-guard');
       return;
     }
     _seekByPipStep(deltaSeconds);
   }
 
   void _handlePipControllerSpeedStart(double speed) {
+    PipEventLog.log('speed-start $speed pos=$positionInMilliseconds');
     unawaited(beginGlobalSpeedBoost(speed));
   }
 
   void _handlePipControllerSpeedEnd() {
+    _lastPipBoostEndUs = _pipClock.elapsedMicroseconds;
+    PipEventLog.log(
+      'speed-end pos=$positionInMilliseconds '
+      'boost=$isGlobalSpeedBoostActive lp=${longPressStatus.value}',
+    );
     unawaited(_endPipSpeedBoosts());
   }
 
@@ -503,6 +533,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         .clamp(0, totalMs)
         .toInt();
     if (targetMs == currentMs) return;
+    PipEventLog.log('seek-apply current=$currentMs target=$targetMs');
     unawaited(seekTo(Duration(milliseconds: targetMs)));
   }
 
@@ -1846,6 +1877,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final target = targetSpeed > current ? targetSpeed : current;
     _speedBeforeGlobalBoost = current;
     _lastPlaybackSpeedBeforeGlobalBoost = lastPlaybackSpeed;
+    PipEventLog.log('boost-begin current=$current target=$target');
     if (target > current) {
       await setPlaybackSpeed(target);
     }
@@ -1857,6 +1889,7 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
     final last = _lastPlaybackSpeedBeforeGlobalBoost;
     _speedBeforeGlobalBoost = null;
     _lastPlaybackSpeedBeforeGlobalBoost = null;
+    PipEventLog.log('boost-end restore=$before');
     if (_playerCount == 0 || _videoPlayerController == null) return;
     await setPlaybackSpeed(before);
     if (last != null) {
