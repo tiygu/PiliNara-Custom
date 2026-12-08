@@ -1828,6 +1828,14 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
   /// 跳转至指定位置
   Future<void> seekTo(Duration position) async {
     if (_playerCount == 0) return;
+    if (isDesktopPip) {
+      // Catch every seek source while PiP is open (player keys, progress bar,
+      // SponsorBlock, PiP hotkey) so an unexplained jump can be traced.
+      PipEventLog.log(
+        'seekTo target=${position.inMilliseconds} '
+        'current=$positionInMilliseconds',
+      );
+    }
 
     _heartDuration = position.inSeconds;
 
