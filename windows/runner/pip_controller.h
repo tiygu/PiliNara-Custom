@@ -228,12 +228,17 @@ class PipController {
   // VK -> action index, kept until the matching keyup is swallowed.
   std::unordered_map<UINT, int> suppressed_vks_;
   std::unordered_set<UINT> active_vks_;
+  // A forward press is either a tap seek or a long-press boost, never both.
+  // This phase is the single authority for that mutual exclusion: the timer
+  // can only enter kBoosting from kPressed, and a release in kBoosting only
+  // posts kMsgSpeedEnd. The alternates can never both fire for one press.
+  enum class ForwardPhase {
+    kIdle,      // no forward press is being tracked
+    kPressed,   // down, long-press timer pending: a release is a tap seek
+    kBoosting,  // the timer fired: a release only ends the boost
+  };
+  ForwardPhase forward_phase_ = ForwardPhase::kIdle;
   UINT long_press_vk_ = 0;
-  bool long_press_started_ = false;
-  // True from the moment onSpeedStart is posted until a forward release (or
-  // disable) ends the boost. Kept separate from long_press_started_ so a
-  // release can never be mistaken for a short-press seek while a boost runs.
-  bool speed_boost_active_ = false;
   // When the current forward hold began, used to classify the release even if
   // the low-priority WM_TIMER delivery lost the race against the keyup.
   uint64_t long_press_start_tick_ = 0;

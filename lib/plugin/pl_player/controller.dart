@@ -1878,8 +1878,15 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
         _videoPlayerController == null) {
       return;
     }
-    if (!playerStatus.isPlaying) return;
     if (_speedBeforeGlobalBoost != null) return;
+    // Mutex with the in-app long-press boost: the two speed sources never
+    // stack. Restore the in-app boost first so `current` is the real base
+    // speed instead of a multiplied one.
+    if (longPressStatus.value) {
+      PipEventLog.log('boost-mutex end-in-app-long-press');
+      await setLongPressStatus(false);
+    }
+    if (!playerStatus.isPlaying) return;
 
     final current = playbackSpeed;
     final target = targetSpeed > current ? targetSpeed : current;
@@ -2202,6 +2209,12 @@ class PlPlayerController with BlockConfigMixin, AudioNormalizationMixin {
       return;
     }
     if (val) {
+      // Mutex with the PiP global boost: never stack the two speed sources.
+      // Ending the global boost restores the pre-boost speed first.
+      if (isGlobalSpeedBoostActive) {
+        PipEventLog.log('boost-mutex end-global');
+        await endGlobalSpeedBoost();
+      }
       if (playerStatus.isPlaying) {
         _speedLockArmed = false;
         _cancelSpeedLockHintTimer();

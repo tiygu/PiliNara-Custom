@@ -563,8 +563,7 @@ void PipController::HookThreadMain(
   suppressed_vks_.clear();
   active_vks_.clear();
   long_press_vk_ = 0;
-  long_press_started_ = false;
-  speed_boost_active_ = false;
+  forward_phase_ = ForwardPhase::kIdle;
   long_press_start_tick_ = 0;
   long_press_threshold_ms_ = 0;
   boost_end_tick_ = 0;
@@ -684,16 +683,18 @@ bool PipController::SwallowKeyUp(UINT vk) {
     const uint64_t now = GetTickCount64();
     const uint64_t down_tick = long_press_start_tick_;
     const uint64_t held_ms = down_tick == 0 ? 0 : now - down_tick;
+    const bool phase_boost = forward_phase_ == ForwardPhase::kBoosting;
     const bool held_long = long_press_threshold_ms_ != 0 &&
                            held_ms >= long_press_threshold_ms_;
-    const bool was_boost =
-        long_press_started_ || speed_boost_active_ || held_long;
-    long_press_started_ = false;
+    // Mutual exclusion: once the timer moved this press to kBoosting, the
+    // release can only end the boost. The duration check is the fallback for a
+    // WM_TIMER that lost the race against this keyup.
+    const bool is_boost = phase_boost || held_long;
+    forward_phase_ = ForwardPhase::kIdle;
     long_press_vk_ = 0;
     long_press_start_tick_ = 0;
     long_press_threshold_ms_ = 0;
-    if (was_boost) {
-      speed_boost_active_ = false;
+    if (is_boost) {
       boost_end_tick_ = now;
       // Idempotent on the Dart side: also covers the case where the timer
       // never fired, so there is no boost to restore.
@@ -793,7 +794,7 @@ PipController::HookDecision PipController::HandleKeyDown(UINT vk,
     // Remember when this hold began (and with which threshold) so the release
     // can be classified correctly even if WM_TIMER is delivered late.
     long_press_vk_ = vk;
-    long_press_started_ = false;
+    forward_phase_ = ForwardPhase::kPressed;
     long_press_start_tick_ = GetTickCount64();
     long_press_threshold_ms_ =
         static_cast<UINT>(std::max(100, config->longpress_ms));
@@ -945,8 +946,7 @@ LRESULT CALLBACK PipController::HookWindowProc(HWND window,
         // duration if the controller is re-enabled while the key is down.
         KillTimer(window, kLongPressTimerId);
         self->long_press_vk_ = 0;
-        self->long_press_started_ = false;
-        self->speed_boost_active_ = false;
+        self->forward_phase_ = ForwardPhase::kIdle;
         if (self->suppressed_vks_.empty()) {
           PostQuitMessage(0);
         } else {
@@ -991,10 +991,10 @@ LRESULT CALLBACK PipController::HookWindowProc(HWND window,
       if (wparam == kLongPressTimerId) {
         KillTimer(window, kLongPressTimerId);
         if (self->enabled_.load() && self->long_press_vk_ != 0 &&
+            self->forward_phase_ == ForwardPhase::kPressed &&
             self->suppressed_vks_.find(self->long_press_vk_) !=
                 self->suppressed_vks_.end()) {
-          self->long_press_started_ = true;
-          self->speed_boost_active_ = true;
+          self->forward_phase_ = ForwardPhase::kBoosting;
           PostMessage(self->main_window_, kMsgSpeedStart, 0, 0);
         }
         return 0;
