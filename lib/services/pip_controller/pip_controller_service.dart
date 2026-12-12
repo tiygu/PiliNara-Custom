@@ -225,6 +225,25 @@ class PipControllerService {
     } catch (_) {}
   }
 
+  /// Returns the HWND of the runner's main window.
+  ///
+  /// The native runner creates the window hidden and expects Dart to show it,
+  /// but `WindowManager.getCurrent()` cannot see a window that has never been
+  /// active. This channel method is the fallback used to adopt that window.
+  Future<int?> getMainWindowHandle() async {
+    if (!_supported) {
+      return null;
+    }
+    try {
+      return await _channel.invokeMethod<int>('getMainWindowHandle');
+    } catch (e) {
+      if (kDebugMode) {
+        debugPrint('PipControllerService.getMainWindowHandle failed: $e');
+      }
+      return null;
+    }
+  }
+
   Future<void> refreshStatus() async {
     if (!_supported || !_initialized) {
       return;

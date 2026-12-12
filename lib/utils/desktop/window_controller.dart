@@ -1,7 +1,9 @@
 import 'dart:async' show Timer;
+import 'dart:ffi' as ffi;
 import 'dart:io' show Platform;
 
 import 'package:PiliPlus/plugin/pl_player/controller.dart';
+import 'package:PiliPlus/services/logger.dart';
 import 'package:PiliPlus/services/pip_controller/pip_controller_service.dart';
 import 'package:PiliPlus/utils/desktop/tray_controller.dart';
 import 'package:PiliPlus/utils/device_utils.dart';
@@ -20,6 +22,9 @@ class WindowController {
   nativeapi.Window? _window;
   nativeapi.Window? get window => _window;
 
+  Future<nativeapi.Window?>? _resolveFuture;
+  bool _disposed = false;
+
   double? _opacity;
 
   final _setting = GStorage.setting;
@@ -37,10 +42,61 @@ class WindowController {
   late bool isPlaying = false;
 
   void init() {
-    assert(_window == null);
+    if (_window == null) {
+      ensureWindow();
+    }
+  }
 
-    final window = WindowManager.instance.getCurrent();
-    if (window == null) return;
+  /// Resolves and binds the current window, at most once.
+  ///
+  /// [WindowManager.getCurrent] is backed by `GetActiveWindow()` on Windows,
+  /// which cannot see a window that is still hidden at startup — and the
+  /// Windows runner deliberately leaves showing the window to Dart. Fall back
+  /// to the HWND exposed by the in-process PiP controller, so startup, the tray
+  /// menu and `bilibili://` links always have a window to act on.
+  Future<nativeapi.Window?> ensureWindow() {
+    if (_window != null) {
+      return Future<nativeapi.Window?>.value(_window);
+    }
+    return _resolveFuture ??= _resolveWindow();
+  }
+
+  Future<nativeapi.Window?> _resolveWindow() async {
+    try {
+      nativeapi.Window? window = WindowManager.instance.getCurrent();
+      if (window == null && Platform.isWindows) {
+        final handle = await PipControllerService.instance
+            .getMainWindowHandle();
+        if (handle != null && handle != 0) {
+          window = nativeapi.Window.createWithNativeWindow(
+            ffi.Pointer<ffi.Void>.fromAddress(handle),
+          );
+        }
+      }
+      if (window == null) {
+        logger.w(
+          'Desktop window unavailable: could not resolve the main window'
+          '${Platform.isWindows ? ' (including the native HWND fallback)' : ''}. '
+          'The main window cannot be shown.',
+        );
+        return null;
+      }
+      _bindWindow(window);
+      return window;
+    } catch (e, stack) {
+      logger.e(
+        'Failed to resolve the desktop window',
+        error: e,
+        stackTrace: stack,
+      );
+      return null;
+    }
+  }
+
+  void _bindWindow(nativeapi.Window window) {
+    if (_disposed || identical(_window, window)) {
+      return;
+    }
     _window = window;
     _windowId = window.addListener(_windowListener);
     _isMaximized = window.isMaximized;
@@ -188,9 +244,15 @@ class WindowController {
   }
 
   void dispose() {
+    _disposed = true;
     _moveTimer?.cancel();
     _resizeTimer?.cancel();
-    _window?.removeListener(_windowId!);
+    final window = _window;
+    final windowId = _windowId;
+    if (window != null && windowId != null) {
+      window.removeListener(windowId);
+    }
     _window = null;
+    _windowId = null;
   }
 }

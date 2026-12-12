@@ -43,6 +43,13 @@
 - `lib/utils/app_scheme.dart`
   - `_desktopRoutePush` 改走 `WindowController.instance.show()`，复用同一套恢复逻辑。
 
+**相关问题：冷启动偶发只有托盘图标、窗口永不出现**
+- 根因：Windows runner 注释掉了首帧 `SetNextFrameCallback(... Show())`（`windows/runner/flutter_window.cpp`），窗口以隐藏状态创建，由 Dart 负责显示；而 `WindowManager.getCurrent()` 在 Windows 上实现为 `GetActiveWindow()`（cnativeapi 0.5.10，`window_manager_windows.cpp:1024`），**隐藏且从未激活的启动窗口不是 active window**，于是 `main.dart` 里 `if (window != null)` 整段被跳过，`WindowController.init()` 也拿不到窗口，托盘/协议唤回全部失效。
+- 修复（保留 `getCurrent()` 为首选，失败才兜底）：
+  - `windows/runner/pip_controller.cpp`：现有 `pilinara/pip_controller` 通道新增 `getMainWindowHandle`，返回 runner 主窗口的 HWND。
+  - `lib/utils/desktop/window_controller.dart`：新增 `ensureWindow()`；`getCurrent()` 为空时（仅 Windows）取上述 HWND，用 `nativeapi.Window.createWithNativeWindow(Pointer.fromAddress(hwnd))` 包装并绑定为 `_window`，使启动显示、托盘菜单、`bilibili://` 唤回共用同一窗口对象；解析仍失败时写入告警日志。
+  - `lib/main.dart`：启动显示改为 `await WindowController.instance.ensureWindow()`，与 `MainApp.initState` 共用同一个解析 Future，避免竞态。
+
 ### 3. 已是最新版仍提示更新
 
 **问题**：`update.dart` 只比较 `BuildConfig.buildTime` 和 GitHub Release 的 `created_at`；2.2.0 的 tag 在 Windows/Android 构建之后才创建（Linux CI 修复），导致 `buildTime < created_at`，官方 2.2.0 用户必然误报更新（上游 issue #475）。
@@ -109,6 +116,7 @@
 
 1. **长时间暂停恢复**：播放视频 → 暂停到 URL 接近/超过 `deadline`（或暂停 10 分钟以上模拟 CDN 断链）→ 恢复。预期：URL 未过期时直接继续；已过期或播放 15 秒无进度时自动重新取流并回到原进度。调试时可临时把 `PlPlayerController._stallThreshold` 改成 5 秒。
 2. **窗口恢复**：关闭窗口到托盘，或在全屏游戏前台时从托盘/快捷方式唤起。预期窗口不再“可见但透明”，托盘单击一次即可恢复。
+   - **冷启动**：连续多次全新启动（包括上次退出时窗口处于托盘/隐藏状态）。预期每次都以保存的尺寸/位置出现，标题为 `PiliNara`，不会只剩托盘图标；若出现异常，日志中应有 `Desktop window unavailable` 告警。
 3. **更新提示**：安装本仓库的 `2.3.0` 构建后启动，预期不再提示更新到 2.3.0。手动“检查更新”应提示已是最新版本（或至少不再弹 2.3.0 更新框）。
 4. **内置画中画控制器**：设置 → 其它设置 → 画中画控制器 → 开启总开关（首次有确认框）。在画中画 + 游戏前台时验证播放/暂停、快退/快进、长按倍速（松开只恢复速度，不产生额外快进）、`]` 最小化/恢复、`[` 解除穿透 20 秒；在设置页验证快捷键捕获、Esc/Alt+Tab 取消、重复键清除、选项即时保存、旧 `config.ini` 导入、恢复默认、托盘开关同步。
 5. **鼠标侧键**：在设置页点「前进 / 长按倍速」→ 按鼠标侧键2，键帽应显示「侧键2」；进入画中画 + 游戏前台，按侧键应快进，长按应倍速，松开恢复。状态面板的「鼠标钩子」应显示已安装。左/右键在捕获态仍能点对话框按钮。

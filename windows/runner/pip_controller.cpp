@@ -307,6 +307,16 @@ void PipController::HandleMethodCall(
     return;
   }
 
+  if (method == "getMainWindowHandle") {
+    // Lets Dart adopt the window the runner created but deliberately left
+    // hidden. WindowManager.getCurrent() uses GetActiveWindow(), which cannot
+    // see a hidden startup window, so this is the only reliable source of the
+    // HWND before the first show().
+    result->Success(flutter::EncodableValue(
+        static_cast<int64_t>(reinterpret_cast<uintptr_t>(main_window_))));
+    return;
+  }
+
   if (method == "subscribeStatus") {
     const auto* value = arguments ? std::get_if<bool>(arguments) : nullptr;
     if (value == nullptr) {
