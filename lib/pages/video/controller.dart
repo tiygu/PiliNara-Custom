@@ -1173,14 +1173,6 @@ class VideoDetailController extends GetxController
         }
       }
     }
-    if (plPlayerController.enableSponsorBlock && isBlock && !fromReset) {
-      final duration = data.timeLength;
-      querySponsorBlock(
-        bvid: bvid,
-        cid: cid.value,
-        duration: duration != null && duration > 0 ? duration ~/ 1000 : null,
-      );
-    }
     if (PlatformUtils.isMobile ||
         Platform.isLinux ||
         plPlayerController.cacheVideoQa == null) {
@@ -1205,6 +1197,15 @@ class VideoDetailController extends GetxController
 
     if (result case Success(:final response)) {
       data = response;
+      // 时长来自 playurl 响应，必须等 data 赋值后再查询（社区版接口靠它合并搬运片段）
+      if (plPlayerController.enableSponsorBlock && isBlock && !fromReset) {
+        final duration = data.timeLength;
+        querySponsorBlock(
+          bvid: bvid,
+          cid: cid.value,
+          duration: duration != null && duration > 0 ? duration ~/ 1000 : null,
+        );
+      }
       if (data.dash != null) await _supplementVideoQualities();
 
       languages.value = data.language?.items;
