@@ -66,10 +66,15 @@ mixin BlockMixin on GetxController {
   Future<void> querySponsorBlock({
     required String bvid,
     required int cid,
+    int? duration,
   }) async {
     resetBlock();
 
-    final result = await SponsorBlock.getSkipSegments(bvid: bvid, cid: cid);
+    final result = await SponsorBlock.getSkipSegments(
+      bvid: bvid,
+      cid: cid,
+      duration: duration,
+    );
     switch (result) {
       case Success<List<SegmentItemModel>>(:final response):
         handleSBData(response);
@@ -149,7 +154,7 @@ mixin BlockMixin on GetxController {
       try {
         final effectiveIsBlock = isBlockSource ?? isBlock;
         final effectiveUseBlockConfig = useBlockConfig ?? effectiveIsBlock;
-        final duration = list.first.videoDuration ?? timeLength!;
+        final duration = _resolveDuration(list.first.videoDuration);
         _segmentSourceIsBlock = effectiveIsBlock;
         // segmentList
         _segmentList.addAll(
@@ -177,17 +182,19 @@ mixin BlockMixin on GetxController {
         );
 
         // _segmentProgressList
-        segmentProgressList.addAll(
-          _segmentList.map((e) {
-            double start = (e.segment.$1 / duration).clamp(0.0, 1.0);
-            double end = (e.segment.$2 / duration).clamp(0.0, 1.0);
-            return Segment(
-              start: start,
-              end: end,
-              color: blockConfig._getColor(e.segmentType),
-            );
-          }),
-        );
+        if (duration != null && duration > 0) {
+          segmentProgressList.addAll(
+            _segmentList.map((e) {
+              double start = (e.segment.$1 / duration).clamp(0.0, 1.0);
+              double end = (e.segment.$2 / duration).clamp(0.0, 1.0);
+              return Segment(
+                start: start,
+                end: end,
+                color: blockConfig._getColor(e.segmentType),
+              );
+            }),
+          );
+        }
 
         if (_blockListener == null && (autoPlay || preInitPlayer)) {
           initSkip();
@@ -196,6 +203,21 @@ mixin BlockMixin on GetxController {
         if (kDebugMode) debugPrint('failed to parse sponsorblock: $e');
       }
     }
+  }
+
+  /// 社区版接口不返回 videoDuration，回退到播放器/详情里的时长
+  num? _resolveDuration(num? videoDuration) {
+    if (videoDuration != null && videoDuration > 0) {
+      return videoDuration;
+    }
+    try {
+      final length = timeLength;
+      if (length != null && length > 0) {
+        return length;
+      }
+    } catch (_) {}
+    final length = player?.state.duration.inMilliseconds;
+    return length != null && length > 0 ? length : null;
   }
 
   void onAddItem(Object item) {
@@ -323,6 +345,12 @@ mixin BlockMixin on GetxController {
         clipBehavior: .hardEdge,
         contentPadding: const .symmetric(vertical: 10),
         children: SegmentType.values
+            // 服务端只接受与片段操作类型匹配的类别
+            .where(
+              (item) =>
+                  item != segment.segmentType &&
+                  item.toActionType.contains(segment.actionType),
+            )
             .map(
               (item) => ListTile(
                 dense: true,

@@ -101,6 +101,33 @@
 - 鼠标穿透开启时，画中画在游戏前台不可点击；按 `[` 临时恢复 20 秒，或关闭穿透。
 - 默认忽略其它程序 `SendInput` 产生的模拟按键（`LLKHF_INJECTED`/`LLMHF_INJECTED`），避免与宏工具互相触发。需要让 RMT/AutoHotkey 等的替换键触发画中画时，在设置页打开「接受宏工具等模拟按键」；代价是这些程序按下的同名按键会被吞掉。更推荐直接把鼠标侧键绑到控制器，不经过宏工具。
 
+### 6. 空降助手迁移到社区版服务端
+
+**背景**：`hanydd/BilibiliSponsorBlock` 已停止维护，`bsbsb.top` / `bsbsb.cc` 服务下线，原空降助手查询全部失败。现改为对接 [空降助手 · 社区版](https://github.com/yingluom/BilibiliSponsorBlock)（`yingluom/BilibiliSponsorBlock`，GPL-3.0）的公开服务端。
+
+**接口差异**（以社区版服务端源码与你实际抓包为准）：
+- 查询改为 `GET /api/segments?bv=&cid=[&source=&duration=]`；内置约 39 万条历史标注并为每条视频按 BV/CID 索引，返回 `startTime`/`endTime`（**秒**）与 `actionType`。
+- 身份改为 UUID 安装令牌，随请求体的 `token` 字段发送；投票、提交、统计都要求该格式。
+- 旧 `status/uptime` 换成 `GET /api/ready`；旧 `userInfo` 换成 `POST /api/contributionStats`（返回 `lifetime.skips` / `lifetime.savedMs` / `lifetime.submissions`）。
+- 搬运绑定改为按 bvid 的 SHA-256 前 4 位索引（`GET /api/portVideo/<prefix>`），提交时必须带 `pageSource`，且源片与本地时长误差需在 2 秒内。
+- 投票只接受与片段原始 `actionType` 兼容的类别，不兼容的类别会让服务端返回 `invalid_vote`。
+
+**改动**：
+- `lib/http/constants.dart`：`sponsorBlockBaseUrl` 指向社区版服务端。
+- `lib/http/sponsor_block.dart` / `sponsor_block_api.dart`：按上面接口重写查询、投票、统计、搬运绑定；错误信息支持服务端 `{"error": "..."}` 并翻译常见错误码。
+- `lib/http/init.dart`：新增 `Request.http11Key`，空降助手请求走 HTTP/1.1（社区版是 Cloudflare Worker，对 HTTP/2 兼容性无保证），同时受系统代理设置约束。
+- `lib/utils/storage_pref.dart`：安装令牌改为 UUID v4，旧版 SHA-1 令牌自动升级；`blockServer` 命中 `bsbsb.top` / `bsbsb.cc` 时自动迁移到社区版地址（仍可手填自建或本地镜像）。
+- `lib/utils/accounts/account_manager/account_mgr.dart`：空降助手域名的请求不再附加 B 站 Cookie（改为按当前 `Pref.blockServer` 判断）。
+- `lib/models_new/sponsor_block/*`：新增 `fromCommunityJson` / `fromCommunityStats`；`SegmentModel` 记录片段原始 `actionType`，改类别对话框只列出服务端会接受的类别。
+- `lib/pages/sponsor_block/*`：设置页换成 `/api/ready`、`contributionStats` 与 UUID 校验，关于链接指向社区版仓库。
+- `lib/pages/video/controller.dart`、`block_mixin.dart`、`services/download/download_service.dart`：查询时带上视频时长（秒），社区版靠它合并已绑定搬运视频的片段；片段列表在没有时长时不再绘制进度条（原先 `timeLength!` 会抛异常）。
+- `lib/pages/video/introduction/ugc/view.dart`：简介里的 YouTube 链接绑定搬运视频时，优先用播放器实际时长。
+
+**已知限制**：
+- 社区版服务端是社区维护的 Cloudflare Worker，地址可能变化；变化时在「空降助手 → 服务器地址」里改，或更新 `HttpString.sponsorBlockBaseUrl`。
+- 提交/投票受服务端每日额度限制（`daily_capacity`）。
+- 搬运绑定提交依赖服务端访问 YouTube 数据，网络不可达时会返回 503。
+
 ## GitHub Actions
 
 工作流保留在上游的 `.github/workflows/` 中：
@@ -122,6 +149,7 @@
 5. **鼠标侧键**：在设置页点「前进 / 长按倍速」→ 按鼠标侧键2，键帽应显示「侧键2」；进入画中画 + 游戏前台，按侧键应快进，长按应倍速，松开恢复。状态面板的「鼠标钩子」应显示已安装。左/右键在捕获态仍能点对话框按钮。
 6. **模拟按键开关**：默认关闭时，RMT/AutoHotkey 用 `SendInput` 发 `→` 不应触发（但也不影响游戏）。打开「接受宏工具等模拟按键」后同一操作应触发，同时该模拟键会被控制器吞掉。
 7. **发布包无外部控制器**：确认便携 zip 中没有 `PiliNaraPiPController.exe`、`pipctl_core.dll` 或控制器 `config.ini`；`libmpv-2.dll` 是播放器依赖，不是控制器 DLL。
+8. **空降助手（社区版）**：设置 → 空降助手确认「服务器状态」为正常，用户ID 显示为 UUID 格式；播放有标注的视频，预期仍能自动跳过并在进度条显示彩色片段。旧配置（`bsbsb.top` 地址、SHA-1 用户ID）应自动迁移，无需手动修改。
 
 ## 构建说明
 

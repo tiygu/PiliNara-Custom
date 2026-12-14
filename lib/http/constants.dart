@@ -13,5 +13,8 @@ abstract final class HttpString {
   static const String accountBaseUrl = 'https://account.bilibili.com';
   static const String mallBaseUrl = 'https://mall.bilibili.com';
 
-  static const String sponsorBlockBaseUrl = 'https://www.bsbsb.top';
+  /// 空降助手 · 社区版（https://github.com/yingluom/BilibiliSponsorBlock），
+  /// 原 bsbsb.top / bsbsb.cc 服务已停止维护
+  static const String sponsorBlockBaseUrl =
+      'https://bili-community-segments-pilot-20261205.young-heart-7bbd.workers.dev/community';
 }

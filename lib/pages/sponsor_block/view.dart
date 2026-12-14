@@ -8,20 +8,18 @@ import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/skip_type.dart';
 import 'package:PiliPlus/models_new/sponsor_block/user_info.dart';
 import 'package:PiliPlus/pages/setting/slide_color_picker.dart';
-import 'package:PiliPlus/utils/accounts/account_manager/account_mgr.dart';
 import 'package:PiliPlus/utils/filtering_text.dart';
 import 'package:PiliPlus/utils/page_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
 import 'package:PiliPlus/utils/storage_pref.dart';
-import 'package:PiliPlus/utils/utils.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:flutter_smart_dialog/flutter_smart_dialog.dart';
 import 'package:get/get.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_design_icons_flutter/material_design_icons_flutter.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/v4.dart';
 
 class SponsorBlockPage extends StatefulWidget {
   const SponsorBlockPage({super.key});
@@ -31,7 +29,7 @@ class SponsorBlockPage extends StatefulWidget {
 }
 
 class _SponsorBlockPageState extends State<SponsorBlockPage> {
-  final _url = 'https://github.com/hanydd/BilibiliSponsorBlock';
+  final _url = 'https://github.com/yingluom/BilibiliSponsorBlock';
   final _textController = TextEditingController();
   double _blockLimit = Pref.blockLimit;
   final _blockSettings = Pref.blockSettings;
@@ -60,15 +58,11 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
   }
 
   Future<void> _checkServerStatus() async {
-    _serverStatus.value = (await SponsorBlock.uptimeStatus()).isSuccess;
+    _serverStatus.value = (await SponsorBlock.readyStatus()).isSuccess;
   }
 
   Future<void> _getUserInfo() async {
-    _userInfo.value = await SponsorBlock.userInfo(const [
-      'viewCount',
-      'minutesSaved',
-      'segmentCount',
-    ], userId: _userId);
+    _userInfo.value = await SponsorBlock.userInfo();
   }
 
   Widget _blockLimitItem(
@@ -133,7 +127,7 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
   Widget _aboutItem(TextStyle titleStyle, TextStyle subTitleStyle) => ListTile(
     dense: true,
     title: Text('关于空降助手', style: titleStyle),
-    subtitle: Text(_url, style: subTitleStyle),
+    subtitle: Text('社区版 · $_url', style: subTitleStyle),
     onTap: () => PageUtils.launchURL(_url),
   );
 
@@ -145,7 +139,7 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
     builder: (context) {
       return ListTile(
         dense: true,
-        title: Text('用户ID', style: titleStyle),
+        title: const Text('用户ID'),
         subtitle: Text(_userId, style: subTitleStyle),
         onTap: () {
           final key = GlobalKey<FormFieldState<String>>();
@@ -162,12 +156,12 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
                   autofocus: true,
                   controller: _textController,
                   inputFormatters: [
-                    FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z\d]+')),
+                    FilteringTextInputFormatter.allow(RegExp(r'[a-fA-F\d-]+')),
                   ],
                   decoration: const InputDecoration(errorMaxLines: 2),
                   validator: (value) {
-                    if ((value?.length ?? -1) < 30) {
-                      return '用户ID要求至少为30个字符长度的纯字符串';
+                    if (!Pref.blockUserIDRegExp.hasMatch(value ?? '')) {
+                      return '用户ID必须为UUID格式的安装令牌';
                     }
                     return null;
                   },
@@ -176,9 +170,7 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
                   TextButton(
                     onPressed: () {
                       Get.back();
-                      _userId = Digest(
-                        List.generate(16, (_) => Utils.random.nextInt(256)),
-                      ).toString();
+                      _userId = const UuidV4().generate().toLowerCase();
                       setting.put(SettingBoxKey.blockUserID, _userId);
                       (context as Element).markNeedsBuild();
                     },
@@ -368,7 +360,8 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
                     Get.back();
                     _blockServer = HttpString.sponsorBlockBaseUrl;
                     setting.put(SettingBoxKey.blockServer, _blockServer);
-                    AccountManager.blockServer = _blockServer;
+                    _checkServerStatus();
+                    _getUserInfo();
                     (context as Element).markNeedsBuild();
                   },
                   child: const Text('重置'),
@@ -385,9 +378,8 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
                 TextButton(
                   onPressed: () {
                     Get.back();
-                    _blockServer = _textController.text;
+                    _blockServer = _textController.text.trim();
                     setting.put(SettingBoxKey.blockServer, _blockServer);
-                    AccountManager.blockServer = _blockServer;
                     _checkServerStatus();
                     _getUserInfo();
                     (context as Element).markNeedsBuild();
@@ -430,7 +422,17 @@ class _SponsorBlockPageState extends State<SponsorBlockPage> {
           _serverStatus.value = null;
           _checkServerStatus();
         },
-        title: Text('服务器状态', style: titleStyle),
+        title: Text(
+          '服务器状态',
+          style: titleStyle,
+        ),
+        subtitle: Text(
+          '已迁移至空降助手社区版，可在此填写自建或本地镜像地址',
+          style: TextStyle(
+            fontSize: 12,
+            color: theme.colorScheme.outline,
+          ),
+        ),
         trailing: Text(
           status,
           style: TextStyle(fontSize: 13, color: color),

@@ -32,6 +32,15 @@ class Request {
   static Dio? _http11Dio;
   static Dio get http11Dio =>
       _http11Dio ??= _enableHttp2 ? _cloneHttp11Dio() : dio;
+
+  /// [Options.extra] 携带该键的请求走 [http11Dio]
+  static const String http11Key = 'forceHttp11';
+
+  /// 部分第三方服务（如空降助手社区版）对 HTTP/2 兼容不佳，
+  /// 按请求分流到 HTTP/1.1，同时也支持系统代理
+  static Dio _dioFor(Options? options) =>
+      options?.extra?[http11Key] == true ? http11Dio : dio;
+
   factory Request() => _instance;
 
   /// 设置cookie
@@ -260,6 +269,7 @@ class Request {
     CancelToken? cancelToken,
   }) async {
     try {
+      final dio = _dioFor(options);
       return await dio.get<T>(
         url,
         queryParameters: queryParameters,
@@ -289,6 +299,7 @@ class Request {
   }) async {
     // if (kDebugMode) debugPrint('post-data: $data');
     try {
+      final dio = _dioFor(options);
       return await dio.post<T>(
         url,
         data: data,

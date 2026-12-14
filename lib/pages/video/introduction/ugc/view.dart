@@ -601,11 +601,12 @@ class _UgcIntroPanelState extends State<UgcIntroPanel> {
                         if (videoDetailCtr
                             .plPlayerController
                             .enableSponsorBlock) {
-                          final duration =
-                              videoDetailCtr.data.timeLength ??
-                              videoDetailCtr
-                                  .plPlayerController
-                                  .durationInMilliseconds;
+                          final playerDuration = videoDetailCtr
+                              .plPlayerController
+                              .durationInMilliseconds;
+                          final duration = playerDuration > 0
+                              ? playerDuration
+                              : videoDetailCtr.data.timeLength ?? 0;
                           if (duration > 0) {
                             final ytbId = youtubeRegExp
                                 .firstMatch(matchStr)
@@ -628,7 +629,9 @@ class _UgcIntroPanelState extends State<UgcIntroPanel> {
                                 context: context,
                                 title: const Text('空降助手：搬运视频同步'),
                                 content: Text(
-                                  '${hasPortVideo ? "" : "是否将"}该视频${hasPortVideo ? "已" : ""}绑定到此YouTube视频($ytbId)',
+                                  hasPortVideo
+                                      ? '该视频已绑定到此YouTube视频($ytbId)'
+                                      : '是否将该视频绑定到此YouTube视频($ytbId)？\n绑定后，本地没有片段时会自动合并原片的片段',
                                 ),
                               );
                               if (!hasPortVideo && confirmed) {

@@ -1174,7 +1174,12 @@ class VideoDetailController extends GetxController
       }
     }
     if (plPlayerController.enableSponsorBlock && isBlock && !fromReset) {
-      querySponsorBlock(bvid: bvid, cid: cid.value);
+      final duration = data.timeLength;
+      querySponsorBlock(
+        bvid: bvid,
+        cid: cid.value,
+        duration: duration != null && duration > 0 ? duration ~/ 1000 : null,
+      );
     }
     if (PlatformUtils.isMobile ||
         Platform.isLinux ||

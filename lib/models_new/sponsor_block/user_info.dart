@@ -18,6 +18,17 @@ class UserInfo {
     segmentCount: json['segmentCount'],
   );
 
+  /// 社区版 contributionStats 接口
+  factory UserInfo.fromCommunityStats(Map<String, dynamic> json) {
+    final lifetime = json['lifetime'];
+    final data = lifetime is Map ? lifetime : const {};
+    return UserInfo(
+      viewCount: (data['skips'] as num?)?.toInt() ?? 0,
+      minutesSaved: ((data['savedMs'] as num?) ?? 0) / 60000,
+      segmentCount: (data['submissions'] as num?)?.toInt() ?? 0,
+    );
+  }
+
   @override
   String toString() {
     String minutes = DurationUtils.formatTimeDuration(

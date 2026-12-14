@@ -315,7 +315,12 @@ class AudioController extends GetxController
       try {
         final bvid = IdUtils.av2bv(oid.toInt());
         final cid = subId.first.toInt();
-        querySponsorBlock(bvid: bvid, cid: cid);
+        final length = duration.value;
+        querySponsorBlock(
+          bvid: bvid,
+          cid: cid,
+          duration: length > 0 ? length : null,
+        );
       } catch (_) {}
     }
   }

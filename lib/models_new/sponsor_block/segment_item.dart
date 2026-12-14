@@ -1,3 +1,4 @@
+import 'package:PiliPlus/models/common/sponsor_block/action_type.dart';
 import 'package:PiliPlus/models/common/sponsor_block/segment_type.dart';
 import 'package:PiliPlus/utils/extension/iterable_ext.dart';
 import 'package:flutter/foundation.dart' show kDebugMode;
@@ -34,6 +35,18 @@ class SegmentItemModel {
             ? null
             : (json["videoDuration"] as num) * 1000,
         votes: json["votes"],
+      );
+
+  /// 社区版接口：时间为秒，且不返回 videoDuration
+  factory SegmentItemModel.fromCommunityJson(Map<String, dynamic> json) =>
+      SegmentItemModel(
+        category: json["category"],
+        actionType: json["actionType"] ?? ActionType.skip.name,
+        segment: [
+          ((json["startTime"] as num) * 1000).round(),
+          ((json["endTime"] as num) * 1000).round(),
+        ],
+        uuid: json["UUID"] ?? '',
       );
 
   factory SegmentItemModel.fromPgcJson(

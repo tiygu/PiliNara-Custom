@@ -46,13 +46,12 @@ import 'package:PiliPlus/utils/login_utils.dart';
 import 'package:PiliPlus/utils/platform_utils.dart';
 import 'package:PiliPlus/utils/storage.dart';
 import 'package:PiliPlus/utils/storage_key.dart';
-import 'package:PiliPlus/utils/utils.dart';
-import 'package:crypto/crypto.dart';
 import 'package:flex_seed_scheme/flex_seed_scheme.dart' show FlexSchemeVariant;
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:hive_ce/hive.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:uuid/v4.dart';
 
 /// 关键词过滤规则列表的匹配入口，语义等价于逐项独立匹配、命中任一。
 extension RegExpListMatch on List<RegExp> {
@@ -585,15 +584,21 @@ abstract final class Pref {
     defaultValue: PlatformUtils.isMobile ? 20.0 : 40.0,
   );
 
+  /// 社区版安装令牌（UUID v4）
+  static final RegExp blockUserIDRegExp = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+    caseSensitive: false,
+  );
+
+  /// 社区版要求 UUID 格式的安装令牌；旧版（SHA-1 摘要）会在此自动升级
   static String get blockUserID {
-    String? blockUserID = _setting.get(SettingBoxKey.blockUserID);
-    if (blockUserID == null || blockUserID.isEmpty) {
-      blockUserID = Digest(
-        List.generate(16, (_) => Utils.random.nextInt(256)),
-      ).toString();
-      _setting.put(SettingBoxKey.blockUserID, blockUserID);
+    final blockUserID = _setting.get(SettingBoxKey.blockUserID) as String?;
+    if (blockUserID != null && blockUserIDRegExp.hasMatch(blockUserID)) {
+      return blockUserID;
     }
-    return blockUserID;
+    final userId = const UuidV4().generate().toLowerCase();
+    _setting.put(SettingBoxKey.blockUserID, userId);
+    return userId;
   }
 
   static bool get blockToast =>
@@ -604,10 +609,19 @@ abstract final class Pref {
     defaultValue: false,
   );
 
-  static String get blockServer => _setting.get(
-    SettingBoxKey.blockServer,
-    defaultValue: HttpString.sponsorBlockBaseUrl,
-  );
+  /// 已停止维护的旧版服务地址，命中时自动迁移到社区版
+  static const List<String> _deprecatedBlockServers = ['bsbsb.top', 'bsbsb.cc'];
+
+  static String get blockServer {
+    final server =
+        _setting.get(SettingBoxKey.blockServer) as String? ??
+        HttpString.sponsorBlockBaseUrl;
+    if (server.isNotEmpty && !_deprecatedBlockServers.any(server.contains)) {
+      return server;
+    }
+    _setting.put(SettingBoxKey.blockServer, HttpString.sponsorBlockBaseUrl);
+    return HttpString.sponsorBlockBaseUrl;
+  }
 
   static bool get blockTrack =>
       _setting.get(SettingBoxKey.blockTrack, defaultValue: !kDebugMode);

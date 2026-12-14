@@ -459,6 +459,9 @@ class DownloadService extends GetxService {
       final res = await SponsorBlock.getSkipSegments(
         bvid: entry.bvid,
         cid: entry.cid,
+        duration: entry.totalTimeMilli > 0
+            ? entry.totalTimeMilli ~/ 1000
+            : null,
       );
       switch (res) {
         case Success(:final response) when response.isNotEmpty:
@@ -547,6 +550,7 @@ class DownloadService extends GetxService {
     final res = await SponsorBlock.getSkipSegments(
       bvid: entry.bvid,
       cid: entry.pageData!.cid,
+      duration: entry.totalTimeMilli > 0 ? entry.totalTimeMilli ~/ 1000 : null,
     );
     if (res case Success(:final response)) {
       if (response.isNotEmpty) {

@@ -22,8 +22,6 @@ final _setCookieReg = RegExp('(?<=)(,)(?=[^;]+?=)');
 class AccountManager extends Interceptor {
   AccountManager();
 
-  static String blockServer = Pref.blockServer;
-
   static String getCookies(List<Cookie> cookies) {
     // Sort cookies by path (longer path first).
     cookies.sort((a, b) {
@@ -215,9 +213,10 @@ class AccountManager extends Interceptor {
   }
 
   static bool _skipCookie(String path) {
-    return path.startsWith(blockServer) ||
-        path.contains('hdslb.com') ||
-        path.contains('biliimg.com');
+    return path.contains('hdslb.com') ||
+        path.contains('biliimg.com') ||
+        path.startsWith(Pref.blockServer) ||
+        path.startsWith(HttpString.sponsorBlockBaseUrl);
   }
 
   static Account _findAccount(String path) => ApiType.loginApi.contains(path)
