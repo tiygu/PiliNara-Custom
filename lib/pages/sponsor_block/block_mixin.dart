@@ -58,6 +58,7 @@ mixin BlockMixin on GetxController {
   bool get preInitPlayer;
   int get currPosInMilliseconds;
   bool get isFullScreen => false;
+  bool get canAutoSkip => true;
 
   bool get isUgc;
   bool get isFileSource => false;
@@ -101,6 +102,7 @@ mixin BlockMixin on GetxController {
   }
 
   void _onPosChanged(Duration position) {
+    if (!canAutoSkip) return;
     final currentPos = position.inSeconds;
     if (currentPos != _lastBlockPos) {
       _lastBlockPos = currentPos;
@@ -115,12 +117,12 @@ mixin BlockMixin on GetxController {
                 msPos - item.segment.$1 < 1000)) {
           switch (item.skipType) {
             case SkipType.alwaysSkip:
-              onSkip(item);
+              onSkip(item, userInitiated: false);
               break;
             case SkipType.skipOnce:
               if (!item.hasSkipped) {
                 item.hasSkipped = true;
-                onSkip(item);
+                onSkip(item, userInitiated: false);
               }
               break;
             case SkipType.skipManually:
@@ -260,7 +262,7 @@ mixin BlockMixin on GetxController {
     }
   }
 
-  Future<void>? seekTo(Duration duration);
+  Future<void>? seekTo(Duration duration, {bool userInitiated = true});
 
   void _skipToast(SegmentModel item) {
     if (autoPlay && Pref.blockToast) {
@@ -271,13 +273,20 @@ mixin BlockMixin on GetxController {
     }
   }
 
-  Future<void> onSkip(SegmentModel item, {bool isSkip = true}) async {
+  Future<void> onSkip(
+    SegmentModel item, {
+    bool isSkip = true,
+    bool userInitiated = true,
+  }) async {
     try {
       PipEventLog.log(
         'sponsorblock-skip ${item.segment.$1}->${item.segment.$2} '
         'type=${item.skipType.name}',
       );
-      await seekTo(Duration(milliseconds: item.segment.$2));
+      await seekTo(
+        Duration(milliseconds: item.segment.$2),
+        userInitiated: userInitiated,
+      );
       if (isSkip) {
         _skipToast(item);
       } else {
